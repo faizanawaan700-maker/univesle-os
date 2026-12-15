@@ -1,6 +1,6 @@
 # UBOS Backup and Restore Policy
 
-Status: **IMPLEMENTED (local) / ENCRYPTION & RPO-RTO: OWNER DECISION REQUIRED**
+Status: **IMPLEMENTED (local) / ENCRYPTION: VERIFIED LOCALLY (AES-256 GPG) / KEY CUSTODY, OFF-HOST & RPO-RTO: OWNER DECISION REQUIRED**
 
 ## 1. Current implementation (verified)
 

@@ -184,11 +184,12 @@ Guards: local host only, source must be exactly `ubos_development`, restore alwa
 
 **READY WITH RESTRICTIONS** — for a controlled pilot whose scope is §10.
 
-Three conditions apply to any pilot:
+Two conditions remain for any pilot:
 
 1. Pre-existing zero-cost inventory will reject sales **and receipts** until priced. If the demo uses existing data, price it first or use fresh products.
 2. Financial figures for the 26 historical sales are known-imprecise (D-4).
-3. The release file set in `docs/RELEASE-MANIFEST.md` is **not committed**. A clean clone of HEAD reproduces neither the schema nor this behaviour.
+
+**Condition 3 closed (2026-12-15):** the release file set in `docs/RELEASE-MANIFEST.md` is now **committed** (`88829d7`, follow-ups `2ed3f44` and the handover-verdict commit) — a clean clone of HEAD reproduces the schema (three migrations + `Inventory.averageCost` + `WebhookSecret` `@db.Text`) and the unpriced-inventory rule. Post-commit checks executed in this tree: `prisma migrate diff` → no difference (exit 0), database build → exit 0, API build → exit 0, API unit tests **16 suites / 89 tests passed**, API integration tests **10 suites / 68 tests passed** (against the isolated `ubos_verify_*` database), web typecheck → exit 0. Not pushed to the remote — that is an owner action (H-2).
 
 Not verified: production deployment, hosted CI, branch inventory, HTTPS cookie behaviour.
 
