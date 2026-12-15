@@ -10,6 +10,7 @@ type Organization = {
   id: string;
   name: string;
   role: string;
+  permissions?: string[];
 };
 
 type User = {
@@ -77,6 +78,20 @@ export default function HomePage() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  // Skip link text
+  const skipLinkText = "Skip to main content";
+
+  // Reduced motion preference
+  const prefersReducedMotion = typeof window !== "undefined" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  useEffect(() => {
+    const meta = document.createElement("meta");
+    meta.name = "viewport";
+    meta.content = "width=device-width, initial-scale=1.0";
+    document.head.appendChild(meta);
+  }, []);
+
   useEffect(() => {
     let active = true;
     request<User>("/auth/me")
@@ -121,7 +136,24 @@ export default function HomePage() {
         if (active) setOrganization(current);
       })
       .catch((cause: unknown) => {
-        if (active) setError(errorMessage(cause));
+        if (!active) return;
+        const membership = user.organizations.find(({ id }) => id === selectedId);
+        const status =
+          cause instanceof Error ? (cause as Error & { status?: number }).status : undefined;
+        if (
+          status === 403 &&
+          membership &&
+          !membership.permissions?.includes("organization.read")
+        ) {
+          setOrganization({
+            id: membership.id,
+            name: membership.name,
+            role: membership.role,
+            permissions: membership.permissions ?? [],
+          });
+          return;
+        }
+        setError(errorMessage(cause));
       });
     return () => {
       active = false;
@@ -228,6 +260,9 @@ export default function HomePage() {
       <main className="loading-screen" aria-live="polite">
         <span className="brand-mark">U</span>
         <p>Connecting to your workspace…</p>
+        <a href="#main-content" className="skip-link focus-visible-not-sr-only" aria-label={skipLinkText}>
+          {skipLinkText}
+        </a>
       </main>
     );
   }
@@ -331,9 +366,45 @@ export default function HomePage() {
             {error && <div className="alert error" role="alert">{error}</div>}
             {notice && <div className="alert success" role="status">{notice}</div>}
             <BusinessIntelligenceWorkspace>
+              <div className="workspace-context">
+                <label htmlFor="organization-switcher">Active organization</label>
+                <select
+                  id="organization-switcher"
+                  value={selectedId}
+                  onChange={(event) => {
+                    setError("");
+                    setNotice("");
+                    setSelectedId(event.target.value);
+                  }}
+                  aria-describedby="organization-context-help"
+                >
+                  {user.organizations.map((item) => (
+                    <option key={item.id} value={item.id}>{item.name}</option>
+                  ))}
+                </select>
+                <span id="organization-context-help">
+                  Business data and permissions are scoped to this organization.
+                </span>
+                <form className="workspace-create-form" onSubmit={createOrganization}>
+                  <label htmlFor="new-organization-name">Add organization</label>
+                  <input
+                    id="new-organization-name"
+                    name="newOrganization"
+                    maxLength={160}
+                    required
+                    placeholder="Organization name"
+                  />
+                  <button className="secondary-button" type="submit" disabled={busy}>
+                    {busy ? "Creating…" : "Create"}
+                  </button>
+                </form>
+              </div>
               <BusinessOperations
+                key={organization.id}
                 organizationId={organization.id}
                 permissions={organization.permissions ?? []}
+                roleKey={organization.role}
+                currentUserId={user.id}
               />
             </BusinessIntelligenceWorkspace>
           </>

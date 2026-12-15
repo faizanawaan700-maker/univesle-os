@@ -75,6 +75,10 @@ $env:DATABASE_URL = (($envLine -split '=',2)[1]).Trim().Trim('"').Trim("'")
 `ubos_development` or its own source database, and **never drops** the
 verification database. It reports the exact name so a later, separately
 approved cleanup can target it. Automatic deletion is intentionally disabled.
+Both Phase 9 scripts reject non-local database hosts and require the source
+database to be exactly `ubos_development`; credentials are read from the
+process environment or `DATABASE_URL` and are never printed. The backup uses
+an exclusive new archive path and applies a protected ACL before writing data.
 
 Archive ACLs: the backup script protects each archive file (inheritance off)
 and grants FullControl to exactly three SID-based principals — the current

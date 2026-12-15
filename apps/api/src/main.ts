@@ -1,4 +1,5 @@
 import "./load-local-env";
+import "./common/env-validation";
 import "reflect-metadata";
 import { ValidationPipe } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -9,6 +10,7 @@ import { AppModule } from "./app.module";
 import { normalizeOrigin } from "./common/origin";
 import { requestLogger } from "./common/request-log";
 import { parseTrustProxyHops } from "./common/trust-proxy";
+import { validateProductionWebhookSecretEncryptionKey } from "./integrations/webhook-secret-crypto";
 
 async function bootstrap(): Promise<void> {
   const port = Number(process.env.API_PORT ?? 4000);
@@ -25,6 +27,36 @@ async function bootstrap(): Promise<void> {
     throw new Error("COOKIE_DOMAIN must be a hostname without a scheme or port.");
   }
 
+  // Production configuration validation
+  if (process.env.NODE_ENV === "production") {
+    const requiredProdVars: (keyof typeof process.env)[] = [
+      "DATABASE_URL",
+      "FRONTEND_ORIGIN",
+      "NEXT_PUBLIC_API_URL",
+      "WEBHOOK_SECRET_ENCRYPTION_KEY",
+    ];
+
+    for (const varName of requiredProdVars) {
+      if (!process.env[varName]) {
+        throw new Error(`Missing required production environment variable: ${varName}`);
+      }
+    }
+    // In production, DATABASE_URL must not point to development database
+    if (process.env.DATABASE_URL && process.env.DATABASE_URL.includes("ubos_development")) {
+      throw new Error("DATABASE_URL must not point to ubos_development in production environment.");
+    }
+
+    // In production, NEXT_PUBLIC_API_URL must be a proper URL
+    if (process.env.NEXT_PUBLIC_API_URL) {
+      try {
+        new URL(process.env.NEXT_PUBLIC_API_URL);
+      } catch {
+        throw new Error("NEXT_PUBLIC_API_URL must be a valid URL.");
+      }
+    }
+  }
+
+  validateProductionWebhookSecretEncryptionKey();
   await database.$connect();
   const app = await NestFactory.create(AppModule);
   app.getHttpAdapter().getInstance().set("trust proxy", trustProxyHops);

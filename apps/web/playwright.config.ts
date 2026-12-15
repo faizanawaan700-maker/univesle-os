@@ -1,4 +1,42 @@
 import { defineConfig, devices } from "@playwright/test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+
+function getPlaywrightOutputDir(): string {
+  const configuredDir = process.env.PLAYWRIGHT_OUTPUT_DIR;
+  const outputDir = configuredDir
+    ? resolve(configuredDir)
+    : mkdtempSync(join(tmpdir(), "ubos-playwright-"));
+  const repositoryRoot = resolve(__dirname, "..", "..");
+  const relativePath = relative(repositoryRoot, outputDir);
+  const isInsideRepository =
+    relativePath === "" ||
+    (relativePath !== ".." &&
+      !relativePath.startsWith(`..${sep}`) &&
+      !isAbsolute(relativePath));
+
+  if (isInsideRepository) {
+    throw new Error("PLAYWRIGHT_OUTPUT_DIR must be outside the repository.");
+  }
+
+  if (
+    configuredDir &&
+    process.env.PLAYWRIGHT_OUTPUT_DIR_PREFLIGHTED !== "true"
+  ) {
+    throw new Error(
+      "Check PLAYWRIGHT_OUTPUT_DIR is unused before starting Playwright.",
+    );
+  }
+  if (!configuredDir) {
+    process.env.PLAYWRIGHT_OUTPUT_DIR = outputDir;
+    process.env.PLAYWRIGHT_OUTPUT_DIR_PREFLIGHTED = "true";
+  }
+
+  return outputDir;
+}
+
+const outputDir = getPlaywrightOutputDir();
 
 /**
  * Browser E2E configuration.
@@ -12,13 +50,14 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./e2e",
+  outputDir,
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
   workers: 1,
   reporter: [["list"]],
   use: {
-    baseURL: "http://127.0.0.1:3000",
+    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000",
     trace: "retain-on-failure",
     viewport: { width: 1280, height: 900 },
   },

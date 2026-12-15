@@ -12,6 +12,6 @@
     "@playwright/test": "^1.65.0"
   },
   "dependencies": {
-    "next": "^16.5.0-canary.45"
+    "paperclipai": "^2026.1202.0"
   }
 }

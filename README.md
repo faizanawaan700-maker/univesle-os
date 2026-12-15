@@ -11,7 +11,7 @@ PostgreSQL was not available in the initial development environment. The API req
 
 ## Local setup (PowerShell)
 
-Copy `packages/database/.env.example` to `packages/database/.env` and replace the placeholder password locally. This ignored file is loaded by Prisma and the API; do not commit it or share its contents. The API and Prisma load `packages/database/.env`; the root `.env.example` is a reference template for process-level variables and is not loaded automatically.
+Copy `packages/database/.env.example` to `packages/database/.env` and replace the placeholder password locally. Prisma CLI loads this file. The API runtime separately loads `apps/api/.env`; set the same `DATABASE_URL` there, or export it in the API process environment. Do not commit or share either local env file. The root `.env.example` is a reference template for process-level variables and is not loaded automatically.
 
 ```powershell
 & 'C:\Program Files\nodejs\npm.cmd' install --prefix packages/database
@@ -55,7 +55,7 @@ All endpoints are under the API root URL.
 | POST | `/organizations` | Create an organization and assign the caller as owner |
 | GET | `/organizations/current` | Resolve the selected organization via `X-Organization-Id`, after membership authorization |
 
-Mutating requests must include the configured `Origin`. The API uses an HTTP-only, strict same-site session cookie, credentialed CORS restricted to the configured frontend, server-side membership checks, DTO validation, security headers, and request throttling.
+Mutating requests must include the configured `Origin`. The API uses an HTTP-only, `SameSite=Lax` session cookie by default (cross-site `SameSite=None` requires production HTTPS), credentialed CORS restricted to the configured frontend, server-side membership checks, DTO validation, security headers, and request throttling.
 
 ## Data and security notes
 

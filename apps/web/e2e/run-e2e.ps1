@@ -48,11 +48,34 @@ $apiProcess = $null
 $webProcess = $null
 $npm = (Get-Command npm.cmd -ErrorAction SilentlyContinue).Source
 if (-not $npm) { throw "npm.cmd was not found on PATH." }
+if (-not $env:TEMP -or -not (Test-Path -LiteralPath $env:TEMP -PathType Container)) {
+  throw "A valid TEMP directory is required for isolated Playwright output."
+}
+$playwrightOutputDir = Join-Path $env:TEMP ("ubos-playwright-" + [guid]::NewGuid().ToString("N"))
+if (Test-Path -LiteralPath $playwrightOutputDir) {
+  throw "Refusing to use an existing Playwright output directory: $playwrightOutputDir"
+}
+$env:PLAYWRIGHT_OUTPUT_DIR = $playwrightOutputDir
+$env:PLAYWRIGHT_OUTPUT_DIR_PREFLIGHTED = "true"
 
 try {
+  if (Test-HttpReady "http://127.0.0.1:4000/auth/me") {
+    throw "API already responds on 127.0.0.1:4000; refusing to reuse a server not started by this E2E run."
+  }
+  if (Test-HttpReady "http://127.0.0.1:3000") {
+    throw "Web client already responds on 127.0.0.1:3000; refusing to reuse a potentially stale build."
+  }
+
   # The API server must be one this script owns, because it has to be started
   # with API_HOST=127.0.0.1 for the cookie domain to line up with the browser.
   if (-not (Test-HttpReady "http://127.0.0.1:4000/auth/me")) {
+    if (-not $env:WEBHOOK_SECRET_ENCRYPTION_KEY) {
+      $keyBytes = New-Object byte[] 32
+      $rng = New-Object Security.Cryptography.RNGCryptoServiceProvider
+      $rng.GetBytes($keyBytes)
+      $rng.Dispose()
+      $env:WEBHOOK_SECRET_ENCRYPTION_KEY = [Convert]::ToBase64String($keyBytes)
+    }
     $env:API_PORT = "4000"
     $env:API_HOST = "127.0.0.1"
     $env:FRONTEND_ORIGIN = "http://127.0.0.1:3000"
@@ -94,6 +117,7 @@ try {
   } finally {
     Pop-Location
   }
+  Write-Output "Playwright output: $playwrightOutputDir"
   exit $code
 } finally {
   if ($startedWeb) { Stop-ProcessTree $webProcess }

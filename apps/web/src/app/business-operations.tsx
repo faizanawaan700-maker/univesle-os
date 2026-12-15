@@ -1,9 +1,71 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { getApiBaseUrl } from "./api-base";
+import { api, list, type Page } from "./business-api";
+import {
+  AdvancedBusinessModule,
+  type AdvancedTab,
+} from "./advanced-business-modules";
 
-type Page<T> = { items: T[]; hasMore: boolean; nextCursor: string | null };
+// Dialog ESC key handler (native browser ESC closes <dialog>, but we also
+// trap focus and restore it on close for accessibility compliance.
+function useDialogFocusTrap({
+  open,
+  onClose,
+  initialFocusRef,
+}: {
+  open: boolean;
+  onClose: () => void;
+  initialFocusRef: { current: HTMLElement | null };
+}) {
+  useEffect(() => {
+    if (!open) return;
+    initialFocusRef.current?.focus();
+    const dialog =
+      initialFocusRef.current?.closest<HTMLElement>("[role='dialog'], dialog") ??
+      document;
+    const focusableElements = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => !element.hasAttribute("disabled"));
+    const firstFocusable = focusableElements[0];
+    const lastFocusable = focusableElements[focusableElements.length - 1];
+
+    const onKeydown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      onClose();
+    };
+
+    const handleTab = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      if (!firstFocusable || !lastFocusable) {
+        e.preventDefault();
+        return;
+      }
+      if (e.shiftKey) {
+        if (document.activeElement === firstFocusable) {
+          e.preventDefault();
+          lastFocusable.focus();
+        }
+      } else {
+        if (document.activeElement === lastFocusable) {
+          e.preventDefault();
+          firstFocusable.focus();
+        }
+      }
+    };
+
+    document.addEventListener("keydown", onKeydown);
+    document.addEventListener("keydown", handleTab);
+    return () => {
+      document.removeEventListener("keydown", onKeydown);
+      document.removeEventListener("keydown", handleTab);
+    };
+  }, [open, onClose, initialFocusRef]);
+}
+
 type Category = { id: string; name: string };
 type Product = {
   id: string;
@@ -87,10 +149,12 @@ type Tab =
   | "suppliers"
   | "sales"
   | "purchases"
-  | "payments";
+  | "payments"
+  | AdvancedTab;
 
 const tabs: Array<[Tab, string, string]> = [
   ["summary", "Overview", "reports.read"],
+  ["analytics", "Analytics", "reports.read"],
   ["products", "Products", "catalog.read"],
   ["inventory", "Inventory", "inventory.read"],
   ["customers", "Customers", "customers.read"],
@@ -98,47 +162,16 @@ const tabs: Array<[Tab, string, string]> = [
   ["sales", "Sales", "sales.read"],
   ["purchases", "Purchases", "procurement.read"],
   ["payments", "Payments", "payments.manage"],
+  ["audit", "Audit History", "audit.read"],
+  ["branches", "Branches", "organization.read"],
+  ["accounting", "Accounting", "accounting.read"],
+  ["team", "Team and Permissions", "organization.read"],
+  ["assistant", "AI Assistant", "reports.read"],
 ];
 
-class ApiError extends Error {
-  status: number;
-  constructor(message: string, status: number) {
-    super(message);
-    this.status = status;
-  }
-}
-
-async function api<T>(
-  path: string,
-  organizationId: string,
-  init?: RequestInit,
-): Promise<T> {
-  const response = await fetch(`${getApiBaseUrl()}${path}`, {
-    ...init,
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      "X-Organization-Id": organizationId,
-      ...init?.headers,
-    },
-  });
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    const message = Array.isArray(body?.message)
-      ? body.message.join(" ")
-      : body?.message;
-    throw new ApiError(
-      message || `Request failed (${response.status}).`,
-      response.status,
-    );
-  }
-  return response.json() as Promise<T>;
-}
-
 /** Phase 3 list endpoints return `{ items, hasMore, nextCursor }`. */
-async function list<T>(path: string, organizationId: string): Promise<T[]> {
-  const result = await api<Page<T> | T[]>(path, organizationId);
-  return Array.isArray(result) ? result : (result.items ?? []);
+function isAdvancedTab(tab: Tab): tab is AdvancedTab {
+  return ["analytics", "audit", "branches", "accounting", "team", "assistant"].includes(tab);
 }
 
 function optional(value: FormDataEntryValue | null): string | undefined {
@@ -156,9 +189,13 @@ function clearable(value: FormDataEntryValue | null, current: string | null | un
 export function BusinessOperations({
   organizationId,
   permissions,
+  roleKey,
+  currentUserId,
 }: {
   organizationId: string;
   permissions: string[];
+  roleKey: string;
+  currentUserId: string;
 }) {
   const [activeTab, setActiveTab] = useState<Tab>("summary");
   const [data, setData] = useState<unknown>(null);
@@ -197,7 +234,9 @@ export function BusinessOperations({
     setError("");
     setData(null);
     try {
-      if (activeTab === "summary") {
+      if (isAdvancedTab(activeTab)) {
+        return;
+      } else if (activeTab === "summary") {
         setData(await api<Summary>("/business/reports/summary", organizationId));
       } else if (activeTab === "products") {
         const params = new URLSearchParams({ limit: "50" });
@@ -408,6 +447,14 @@ export function BusinessOperations({
           <p className="business-state" role="status">
             Loading {activeTab}…
           </p>
+        ) : isAdvancedTab(activeTab) ? (
+          <AdvancedBusinessModule
+            module={activeTab}
+            organizationId={organizationId}
+            permissions={permissions}
+            roleKey={roleKey}
+            currentUserId={currentUserId}
+          />
         ) : activeTab === "summary" ? (
           <SummaryPanel summary={data as Summary | null} />
         ) : activeTab === "products" ? (

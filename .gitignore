@@ -1,5 +1,6 @@
 node_modules/
 .next/
+.next-e2e/
 dist/
 coverage/
 .env
@@ -7,4 +8,11 @@ coverage/
 !.env.example
 *.tsbuildinfo
 npm-debug.log*
+# Runtime and test logs can contain database connection strings.
+*.log
+# Playwright artifacts
+apps/web/test-results/
+apps/web/playwright-report/
+# Local backup archives
+backups/
 .ai-stats/

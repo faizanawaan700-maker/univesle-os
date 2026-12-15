@@ -17,5 +17,12 @@ export default defineConfig({
   },
   datasource: {
     url: process.env.DATABASE_URL ?? "",
+    // Used by `prisma migrate diff --from-migrations` and by `migrate dev`.
+    // Point it at a disposable verification database; never at a real one.
+    shadowDatabaseUrl:
+      process.env.SHADOW_DATABASE_URL ??
+      (process.env.DATABASE_URL
+        ? process.env.DATABASE_URL.replace(/\/[^/]+$/, "/ubos_verify_shadow")
+        : ""),
   },
 });

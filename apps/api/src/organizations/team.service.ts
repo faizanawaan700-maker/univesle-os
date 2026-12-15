@@ -22,6 +22,11 @@ import {
   UpdateRoleDto,
   UpsertEmployeeProfileDto,
 } from "./team.dto";
+import {
+  assertCanUseRole,
+  assertPermissionsHeld,
+  OWNER_ROLE_KEY,
+} from "./grant-policy";
 
 type Tx = Prisma.TransactionClient;
 
@@ -95,9 +100,17 @@ export class TeamService {
       const member = await this.requireMember(tx, org.id, memberId);
       const role = await tx.role.findFirst({
         where: { id: input.roleId, organizationId: org.id },
-        select: { id: true, key: true },
+        select: {
+          id: true,
+          key: true,
+          permissions: { select: { permission: { select: { key: true } } } },
+        },
       });
       if (!role) throw new NotFoundException("Role was not found.");
+      assertCanUseRole(org, {
+        key: role.key,
+        permissions: role.permissions.map(({ permission }) => permission.key),
+      });
       await this.assertNotLastOwner(tx, org.id, member, role.key);
       const updated = await tx.organizationMember.update({
         where: { id: memberId },
@@ -129,6 +142,10 @@ export class TeamService {
     actorId: string,
   ) {
     return runTransaction(async (tx) => {
+      // Serialize owner removals with role demotions. Otherwise two concurrent
+      // removals can each observe more than one owner and both succeed, leaving
+      // the organization without an owner.
+      await tx.$queryRaw`SELECT "id" FROM "Organization" WHERE "id" = ${org.id} FOR UPDATE`;
       const member = await this.requireMember(tx, org.id, memberId);
       if (member.id === org.memberId) {
         throw new BadRequestException("You cannot remove your own membership.");
@@ -193,9 +210,17 @@ export class TeamService {
     return runTransaction(async (tx) => {
       const role = await tx.role.findFirst({
         where: { id: input.roleId, organizationId: org.id },
-        select: { id: true, key: true },
+        select: {
+          id: true,
+          key: true,
+          permissions: { select: { permission: { select: { key: true } } } },
+        },
       });
       if (!role) throw new NotFoundException("Role was not found.");
+      assertCanUseRole(org, {
+        key: role.key,
+        permissions: role.permissions.map(({ permission }) => permission.key),
+      });
 
       const existingMember = await tx.organizationMember.findFirst({
         where: { organizationId: org.id, user: { email } },
@@ -472,6 +497,9 @@ export class TeamService {
     actorId: string,
   ) {
     const permissions = [...new Set(input.permissions)];
+    if (input.key === OWNER_ROLE_KEY) {
+      throw new ForbiddenException("The owner role is managed by the system.");
+    }
     const known = await database.permission.findMany({
       where: { key: { in: permissions } },
       select: { id: true, key: true },
@@ -479,6 +507,7 @@ export class TeamService {
     if (known.length !== permissions.length) {
       throw new BadRequestException("One or more permission keys are unknown.");
     }
+    assertPermissionsHeld(org, permissions);
     return runTransaction(async (tx) => {
       const existing = await tx.role.findFirst({
         where: { organizationId: org.id, key: input.key },
@@ -533,6 +562,7 @@ export class TeamService {
             "One or more permission keys are unknown.",
           );
         }
+        assertPermissionsHeld(org, input.permissions);
         permissionRecords = known.map(({ id }) => ({ id }));
       }
       const updated = await tx.role.update({

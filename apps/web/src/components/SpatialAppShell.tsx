@@ -1,7 +1,5 @@
 "use client";
 
-import { useState } from "react";
-import { SpatialSidebar } from "./SpatialSidebar";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 
 type AppShellProps = {
@@ -15,8 +13,6 @@ export function SpatialAppShell({
   user,
   onSignOut,
 }: AppShellProps) {
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-
   const initials =
     user?.name
       .split(" ")
@@ -34,7 +30,7 @@ export function SpatialAppShell({
           onSignOut={onSignOut}
         />
       )}
-      <main className="main-panel" style={{ padding: "var(--space-4)" }}>
+      <main className="main-panel" id="main-content" style={{ padding: "var(--space-4)" }} aria-label="Workspace main content">
         {children}
       </main>
     </div>

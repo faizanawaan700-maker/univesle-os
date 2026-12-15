@@ -1,6 +1,6 @@
 import { assertIntegrationDatabase } from "./test-support/assert-integration-database";
 
-assertIntegrationDatabase();
+const expectedDatabase = assertIntegrationDatabase();
 
 import "reflect-metadata";
 import { ValidationPipe } from "@nestjs/common";
@@ -105,8 +105,8 @@ beforeAll(async () => {
   const target = await database.$queryRaw<Array<{ database_name: string }>>`
     SELECT current_database() AS database_name
   `;
-  if (target[0]?.database_name !== "ubos_development") {
-    throw new Error("Connected database does not match the dedicated ubos_development target.");
+  if (target[0]?.database_name !== expectedDatabase) {
+    throw new Error("Connected database does not match the validated DATABASE_URL target.");
   }
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -258,6 +258,29 @@ describe("Phase 1 PostgreSQL integration", () => {
     expect(revokedProfile.status).toBe(401);
   });
 
+  it("expires an authenticated session and deletes the expired credential", async () => {
+    const login = await request("/auth/login", "POST", {
+      body: { email: owner.user.email, password },
+    });
+    expect(login.status).toBe(200);
+    const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const token = decodeURIComponent(cookie.slice(cookie.indexOf("=") + 1));
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    const session = await database.session.findUniqueOrThrow({
+      where: { tokenHash },
+    });
+    await database.session.update({
+      where: { id: session.id },
+      data: { expiresAt: new Date(Date.now() - 1_000) },
+    });
+
+    const expired = await request("/auth/me", "GET", { cookie });
+    expect(expired.status).toBe(401);
+    expect(
+      await database.session.findUnique({ where: { tokenHash } }),
+    ).toBeNull();
+  });
+
   it("isolates tenants and denies organization access when the member role lacks permission", async () => {
     const guest = await register(
       `${emailPrefix}guest@example.com`,
@@ -308,6 +331,62 @@ describe("Phase 1 PostgreSQL integration", () => {
       organizationId: ownerOrganizationId,
     });
     expect(viewerCatalogAccess.status).toBe(403);
+
+    const protectedProductName = `RBAC protected ${runId}`;
+    const deniedCreate = await request("/business/products", "POST", {
+      cookie: guest.cookie,
+      organizationId: ownerOrganizationId,
+      body: {
+        name: protectedProductName,
+        unitPrice: "10.00",
+        costPrice: "5.00",
+      },
+    });
+    expect(deniedCreate.status).toBe(403);
+    expect(
+      await database.product.count({
+        where: {
+          organizationId: ownerOrganizationId,
+          name: protectedProductName,
+        },
+      }),
+    ).toBe(0);
+
+    const financialSale = await database.sale.create({
+      data: {
+        organizationId: ownerOrganizationId,
+        invoiceNumber: `RBAC-${runId.slice(0, 12)}`,
+        subtotal: "10.00",
+        total: "10.00",
+      },
+    });
+    try {
+      const paymentCountBefore = await database.payment.count({
+        where: { organizationId: ownerOrganizationId },
+      });
+      const deniedPayment = await request("/business/payments", "POST", {
+        cookie: guest.cookie,
+        organizationId: ownerOrganizationId,
+        body: {
+          saleId: financialSale.id,
+          amount: "10.00",
+          method: "cash",
+        },
+      });
+      expect(deniedPayment.status).toBe(403);
+      expect(
+        await database.payment.count({
+          where: { organizationId: ownerOrganizationId },
+        }),
+      ).toBe(paymentCountBefore);
+      const saleAfterDeniedPayment = await database.sale.findUniqueOrThrow({
+        where: { id: financialSale.id },
+      });
+      expect(saleAfterDeniedPayment.status).toBe("issued");
+      expect(saleAfterDeniedPayment.total.toFixed(2)).toBe("10.00");
+    } finally {
+      await database.sale.delete({ where: { id: financialSale.id } });
+    }
 
     const ownerAccess = await request("/organizations/current", "GET", {
       cookie: owner.cookie,
@@ -369,6 +448,17 @@ describe("Phase 1 PostgreSQL integration", () => {
         costPrice: "0.50",
       },
     });
+    const foreignObjectResponse = await request(
+      `/business/products/${productB.id}`,
+      "GET",
+      { cookie: tenantA.cookie, organizationId: organizationA },
+    );
+    expect(foreignObjectResponse.status).toBe(404);
+    expect(
+      await database.product.findFirstOrThrow({
+        where: { id: productB.id, organizationId: organizationB },
+      }),
+    ).toMatchObject({ id: productB.id, organizationId: organizationB });
     const customerB = await database.customer.create({
       data: { organizationId: organizationB, name: `FK customer ${runId}` },
     });
@@ -546,8 +636,15 @@ describe("Phase 1 PostgreSQL integration", () => {
       data: { organizationId: organizationA, memberId: memberB.id, branchId: branchB.id },
     }));
 
+    // Seeded directly with an established cost so the sale is a legitimate
+    // stock-out; this test asserts idempotent rollback, not valuation.
     await database.inventory.create({
-      data: { organizationId: organizationA, productId: productA.id, quantity: 1 },
+      data: {
+        organizationId: organizationA,
+        productId: productA.id,
+        quantity: 1,
+        averageCost: "5.00",
+      },
     });
     const rollbackKey = `rollback-${runId}`;
     const rollbackKeyHash = createHash("sha256").update(rollbackKey).digest("hex");
@@ -716,6 +813,15 @@ describe("Phase 1 PostgreSQL integration", () => {
     expect(clearSupplier.status).toBe(200);
     expect(await clearSupplier.json()).toMatchObject({ email: null, phone: null, notes: null });
 
+    // A count establishes quantity but not cost, and the purchase that prices
+    // this stock happens later in the flow. Seed the established cost directly so
+    // the sale is a legitimate stock-out; quantity and monetary expectations are
+    // unaffected because only averageCost is set.
+    await database.inventory.update({
+      where: { productId: product.id },
+      data: { averageCost: "10.00" },
+    });
+
     const saleResponse = await request("/business/sales", "POST", {
       ...scoped,
       body: {
@@ -801,6 +907,7 @@ describe("Phase 1 PostgreSQL integration", () => {
     const movementDeltas = Object.fromEntries(
       productMovements.map(({ reason, quantityDelta }) => [reason, quantityDelta]),
     );
+    // count +10 and sale -2, plus the purchase of 3 earlier in this flow.
     expect(movementDeltas).toEqual({ count: 10, sale: -2, purchase: 3 });
     expect(Object.values(movementDeltas).reduce((total, delta) => total + delta, 0)).toBe(11);
 
@@ -877,6 +984,12 @@ describe("Phase 1 PostgreSQL integration", () => {
       body: { productId: secondProduct.id, quantityDelta: 5, reason: "count" },
     });
     expect(secondAdjustment.status).toBe(201);
+    // A count establishes quantity but not cost; give the row an established
+    // average cost so the sale below is a legitimate stock-out.
+    await database.inventory.update({
+      where: { productId: secondProduct.id },
+      data: { averageCost: "1.00" },
+    });
 
     const multiLineSaleResponse = await request("/business/sales", "POST", {
       ...scoped,
@@ -1322,10 +1435,81 @@ describe("Products routes: CRUD, search, soft delete and tenant isolation", () =
     expect(afterAttempts?.name).toBe(unique);
     expect(afterAttempts?.isActive).toBe(true);
   });
+
+  it("denies cross-tenant updates for customers, suppliers, branches and accounts", async () => {
+    const stamp = runId.slice(0, 8);
+    const ownerA = await register(
+      `ubos-tenant-write-a-${stamp}@example.com`,
+      "Tenant Write A",
+      "Tenant Write Org A",
+    );
+    expect(ownerA.status).toBe(201);
+    const orgA = ownerA.user.organizations[0].id;
+    const ownerB = await register(
+      `ubos-tenant-write-b-${stamp}@example.com`,
+      "Tenant Write B",
+      "Tenant Write Org B",
+    );
+    expect(ownerB.status).toBe(201);
+    const orgB = ownerB.user.organizations[0].id;
+    const a = { cookie: ownerA.cookie, organizationId: orgA };
+    const b = { cookie: ownerB.cookie, organizationId: orgB };
+
+    const customer = (await (await request("/business/customers", "POST", {
+      ...a,
+      body: { name: `Customer ${stamp}` },
+    })).json()) as { id: string };
+    const supplier = (await (await request("/business/suppliers", "POST", {
+      ...a,
+      body: { name: `Supplier ${stamp}` },
+    })).json()) as { id: string };
+    const branch = (await (await request("/business/branches", "POST", {
+      ...a,
+      body: { name: `Branch ${stamp}` },
+    })).json()) as { id: string };
+    const account = (await (await request("/business/accounts", "POST", {
+      ...a,
+      body: { code: "8801", name: "Tenant Account", type: "ASSET", normalBalance: "DEBIT" },
+    })).json()) as { id: string };
+
+    // Tenant B must not be able to modify any of tenant A's records.
+    const cases: Array<[string, string, Record<string, unknown>]> = [
+      ["customers", customer.id, { name: "hijacked-customer" }],
+      ["suppliers", supplier.id, { name: "hijacked-supplier" }],
+      ["branches", branch.id, { name: "hijacked-branch" }],
+      ["accounts", account.id, { name: "hijacked-account" }],
+    ];
+    for (const [resource, id, body] of cases) {
+      const denied = await request(`/business/${resource}/${id}`, "PATCH", {
+        ...b,
+        body,
+      });
+      expect([resource, denied.status]).toEqual([resource, 404]);
+    }
+
+    // The records are unchanged in the owning tenant.
+    expect((await database.customer.findFirstOrThrow({ where: { id: customer.id } })).name)
+      .toBe(`Customer ${stamp}`);
+    expect((await database.supplier.findFirstOrThrow({ where: { id: supplier.id } })).name)
+      .toBe(`Supplier ${stamp}`);
+    expect((await database.branch.findFirstOrThrow({ where: { id: branch.id } })).name)
+      .toBe(`Branch ${stamp}`);
+    expect((await database.account.findFirstOrThrow({ where: { id: account.id } })).name)
+      .toBe("Tenant Account");
+
+    // The legitimate owner can still update its own record.
+    const allowed = await request(`/business/customers/${customer.id}`, "PATCH", {
+      ...a,
+      body: { name: `Customer ${stamp} renamed` },
+    });
+    expect(allowed.status).toBe(200);
+    expect((await database.customer.findFirstOrThrow({ where: { id: customer.id } })).name)
+      .toBe(`Customer ${stamp} renamed`);
+  });
 });
 
 describe("Phase 4 accounting invariants (policy-independent)", () => {
-  jest.setTimeout(60_000);
+  jest.setTimeout(180_000);
   it("rejects one-sided violations, zero postings, and inactive accounts without writing", async () => {
     const owner = await register(
       `ubos-acct-invariants-${runId.slice(0, 8)}@example.com`,

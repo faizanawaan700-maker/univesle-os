@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from "@nestjs/common";
 import { Prisma, database } from "@ubos/database";
 import type { OrganizationContext } from "../common/http-context";
 import { AnalyticsQueryDto } from "./analytics.dto";
+import { INVENTORY_VALUATION_BASIS, resolveInventoryReportingCost } from "./inventory-cost";
 
 const MAX_SERIES_POINTS = 366;
 const TOP_ROWS = 10;
@@ -14,15 +15,18 @@ const TOP_ROWS = 10;
  *   scoped to the organization; nothing is estimated or synthesized.
  * - Observed facts and forecasts are returned in separate objects so a forecast
  *   can never be confused with a booked value.
- * - Inventory valuation is a *cost-at-latest-purchase* estimate, which is NOT an
- *   accounting-grade valuation; the response says so explicitly because the
- *   costing policy is still undecided (OPS-08).
+ * - Inventory valuation uses the persisted moving weighted-average cost, with
+ *   the product cost price as the existing opening-inventory fallback.
  */
 @Injectable()
 export class AnalyticsService {
   async getDashboard(org: OrganizationContext, query: AnalyticsQueryDto = {}) {
     const { from, to } = this.resolveWindow(query);
-    const window = { organizationId: org.id, issuedAt: { gte: from, lte: to } };
+    const window = {
+      organizationId: org.id,
+      status: { not: "voided" },
+      issuedAt: { gte: from, lte: to },
+    };
 
     const [
       sales,
@@ -39,14 +43,21 @@ export class AnalyticsService {
         _sum: { total: true, subtotal: true, discount: true, tax: true },
       }),
       database.purchaseInvoice.aggregate({
-        where: { organizationId: org.id, receivedAt: { gte: from, lte: to } },
+        where: {
+          organizationId: org.id,
+          status: { not: "voided" },
+          receivedAt: { gte: from, lte: to },
+        },
         _count: { _all: true },
         _sum: { total: true },
       }),
       database.saleItem.count({
         where: {
           organizationId: org.id,
-          sale: { issuedAt: { gte: from, lte: to } },
+          sale: {
+            status: { not: "voided" },
+            issuedAt: { gte: from, lte: to },
+          },
         },
       }),
       this.getDailySeries(org.id, from, to),
@@ -88,7 +99,7 @@ export class AnalyticsService {
       topCustomers,
       forecast: this.forecast(trends.series, query.forecastDays ?? 0),
       limitations: [
-        "Inventory value uses the current product cost (latest purchase cost). It is an operational estimate, not an accounting-grade valuation; the costing policy is not yet approved.",
+        "Inventory value uses persisted moving weighted-average cost. On-hand stock with no established average is reported as unpriced (valuationComplete=false) and is excluded from the value; the product cost price is never substituted.",
         "Tax and discount totals are the amounts recorded on invoices; no tax jurisdiction policy is applied or inferred.",
         "Gross margin before costing compares sales totals with purchase invoices in the same window; it is not a profit-and-loss statement.",
         "Forecasts use a linear trend over the selected window and are labelled predictions, not observed facts.",
@@ -147,6 +158,7 @@ export class AnalyticsService {
              COUNT(*) AS invoices
       FROM "Sale"
       WHERE "organizationId" = ${organizationId}
+        AND "status" <> 'voided'
         AND "issuedAt" >= ${from}
         AND "issuedAt" <= ${to}
       GROUP BY 1
@@ -185,7 +197,13 @@ export class AnalyticsService {
   private async getTopProducts(organizationId: string, from: Date, to: Date) {
     const grouped = await database.saleItem.groupBy({
       by: ["productId"],
-      where: { organizationId, sale: { issuedAt: { gte: from, lte: to } } },
+      where: {
+        organizationId,
+        sale: {
+          status: { not: "voided" },
+          issuedAt: { gte: from, lte: to },
+        },
+      },
       _sum: { quantity: true, lineTotal: true },
       orderBy: { _sum: { lineTotal: "desc" } },
       take: TOP_ROWS,
@@ -213,6 +231,7 @@ export class AnalyticsService {
       by: ["customerId"],
       where: {
         organizationId,
+        status: { not: "voided" },
         issuedAt: { gte: from, lte: to },
         customerId: { not: null },
       },
@@ -246,11 +265,13 @@ export class AnalyticsService {
       where: { organizationId },
       select: {
         quantity: true,
+        averageCost: true,
         product: { select: { costPrice: true, lowStockAt: true, name: true } },
       },
     });
     let units = 0;
     let value = new Prisma.Decimal(0);
+    let unpricedUnits = 0;
     const lowStock: Array<{
       name: string;
       quantity: number;
@@ -258,9 +279,17 @@ export class AnalyticsService {
     }> = [];
     for (const row of rows) {
       units += row.quantity;
-      value = value.plus(
-        new Prisma.Decimal(row.product.costPrice).mul(row.quantity),
-      );
+      // Unpriced on-hand stock is reported separately instead of being given a
+      // fabricated monetary value. `resolveInventoryReportingCost` never throws.
+      const unitCost = resolveInventoryReportingCost({
+        quantity: row.quantity,
+        averageCost: row.averageCost,
+      });
+      if (unitCost === null) {
+        unpricedUnits += row.quantity;
+      } else {
+        value = value.plus(unitCost.mul(row.quantity));
+      }
       if (row.quantity <= row.product.lowStockAt) {
         lowStock.push({
           name: row.product.name,
@@ -271,8 +300,16 @@ export class AnalyticsService {
     }
     return {
       units,
-      estimatedValueAtLatestCost: value.toDecimalPlaces(2).toFixed(2),
-      valuationBasis: "latest_purchase_cost_estimate" as const,
+      inventoryValueAtAverageCost: value.toDecimalPlaces(2).toFixed(2),
+      valuationBasis: INVENTORY_VALUATION_BASIS,
+      // Additive: present only when some on-hand stock has no established cost,
+      // so existing consumers keep their exact response shape otherwise.
+      ...(unpricedUnits > 0
+        ? {
+            unpricedUnits,
+            valuationComplete: false,
+          }
+        : { valuationComplete: true }),
       lowStockCount: lowStock.length,
       lowStock: lowStock.slice(0, TOP_ROWS),
     };

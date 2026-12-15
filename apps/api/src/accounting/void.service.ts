@@ -105,16 +105,73 @@ export class VoidService {
         );
       }
 
-      // Stock may already have been sold on, so the reversal cannot drive the
-      // organization negative; that is rejected instead of silently corrupted.
+      const itemsByProduct = new Map<
+        string,
+        {
+          description: string;
+          quantity: number;
+          receiptValue: Prisma.Decimal;
+          items: typeof invoice.items;
+        }
+      >();
       for (const item of invoice.items) {
-        const inventory = await tx.inventory.findUnique({
-          where: { productId: item.productId },
-          select: { quantity: true },
+        const group = itemsByProduct.get(item.productId);
+        if (group) {
+          group.quantity += item.quantity;
+          group.receiptValue = group.receiptValue.plus(
+            new Prisma.Decimal(item.unitCost).mul(item.quantity),
+          );
+          group.items.push(item);
+        } else {
+          itemsByProduct.set(item.productId, {
+            description: item.description,
+            quantity: item.quantity,
+            receiptValue: new Prisma.Decimal(item.unitCost).mul(item.quantity),
+            items: [item],
+          });
+        }
+      }
+
+      for (const productId of [...itemsByProduct.keys()].sort()) {
+        await tx.$queryRaw`
+          SELECT "id"
+          FROM "Product"
+          WHERE "organizationId" = ${org.id} AND "id" = ${productId}
+          FOR UPDATE
+        `;
+      }
+
+      const inventoryByProduct = new Map<
+        string,
+        { quantity: number; averageCost: Prisma.Decimal }
+      >();
+      for (const [productId, group] of itemsByProduct) {
+        const inventory = await tx.inventory.findFirst({
+          where: { organizationId: org.id, productId },
+          select: { quantity: true, averageCost: true },
         });
-        if ((inventory?.quantity ?? 0) < item.quantity) {
+        if (!inventory || inventory.quantity < group.quantity) {
           throw new ConflictException(
-            `Cannot void: ${item.quantity} units of ${item.description} are no longer in stock.`,
+            `Cannot void: ${group.quantity} units of ${group.description} are no longer in stock.`,
+          );
+        }
+        inventoryByProduct.set(productId, {
+          quantity: inventory.quantity,
+          averageCost: new Prisma.Decimal(inventory.averageCost),
+        });
+
+        const outflow = await tx.stockMovement.findFirst({
+          where: {
+            organizationId: org.id,
+            productId,
+            quantityDelta: { lt: 0 },
+            createdAt: { gte: invoice.receivedAt },
+          },
+          select: { id: true },
+        });
+        if (outflow) {
+          throw new ConflictException(
+            `Cannot void: inventory for ${group.description} has moved out since this invoice was received.`,
           );
         }
       }
@@ -129,23 +186,56 @@ export class VoidService {
           lines: { include: { account: { select: { code: true } } } },
         },
       });
+      if (journals.length !== 1) {
+        throw new ConflictException(
+          "Cannot void because the purchase invoice does not have exactly one posted accounting entry.",
+        );
+      }
 
-      for (const item of invoice.items) {
-        await tx.inventory.updateMany({
-          where: { organizationId: org.id, productId: item.productId },
-          data: { quantity: { decrement: item.quantity } },
-        });
-        await tx.stockMovement.create({
-          data: {
+      for (const [productId, group] of itemsByProduct) {
+        const inventory = inventoryByProduct.get(productId)!;
+        const remainingQuantity = inventory.quantity - group.quantity;
+        const remainingValue = inventory.averageCost
+          .mul(inventory.quantity)
+          .minus(group.receiptValue);
+        if (remainingValue.isNegative()) {
+          throw new ConflictException(
+            `Cannot void: removing the receipt value for ${group.description} would make inventory valuation negative.`,
+          );
+        }
+        const remainingAverage =
+          remainingQuantity > 0
+            ? remainingValue.div(remainingQuantity).toDecimalPlaces(6)
+            : new Prisma.Decimal(0);
+        const updated = await tx.inventory.updateMany({
+          where: {
             organizationId: org.id,
-            productId: item.productId,
-            actorId,
-            quantityDelta: -item.quantity,
-            reason: "correction",
-            referenceId: invoice.id,
-            note: "Purchase invoice voided",
+            productId,
+            quantity: { gte: group.quantity },
+          },
+          data: {
+            quantity: { decrement: group.quantity },
+            averageCost: remainingAverage,
           },
         });
+        if (updated.count !== 1) {
+          throw new ConflictException(
+            `Cannot void: inventory for ${group.description} changed during the operation.`,
+          );
+        }
+        for (const item of group.items) {
+          await tx.stockMovement.create({
+            data: {
+              organizationId: org.id,
+              productId,
+              actorId,
+              quantityDelta: -item.quantity,
+              reason: "correction",
+              referenceId: invoice.id,
+              note: "Purchase invoice voided",
+            },
+          });
+        }
       }
 
       await this.reverseJournals(

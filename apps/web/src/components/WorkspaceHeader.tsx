@@ -33,12 +33,6 @@ export function WorkspaceHeader({
   return (
     <header className={`topbar ${className}`}>
       <div className="topbar-left">
-        <button
-          className="btn btn-ghost btn-sm"
-          aria-label="Toggle navigation"
-        >
-          ☰
-        </button>
         <div className="brand-mark" style={{ background: "transparent", boxShadow: "none", width: "auto", height: "auto", fontSize: "17px" }}>
           U
         </div>
@@ -46,12 +40,27 @@ export function WorkspaceHeader({
       </div>
       <div className="topbar-right">
         {user ? (
-          <div className="user-profile" onClick={() => setUserMenuOpen(!userMenuOpen)}>
-            <div className="user-avatar">{initials}</div>
-            <div className="user-meta">
-              <div className="user-name">{user.name}</div>
-              <div className="user-email">{user.email}</div>
-            </div>
+          <div className="user-profile-wrap">
+            <button
+              type="button"
+              className="user-profile"
+              aria-expanded={userMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => setUserMenuOpen(!userMenuOpen)}
+            >
+              <div className="user-avatar">{initials}</div>
+              <div className="user-meta">
+                <div className="user-name">{user.name}</div>
+                <div className="user-email">{user.email}</div>
+              </div>
+            </button>
+            {userMenuOpen && (
+              <div className="user-menu" role="menu">
+                <button type="button" role="menuitem" onClick={onSignOut}>
+                  Sign out
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <button className="btn btn-primary" onClick={onSignOut}>

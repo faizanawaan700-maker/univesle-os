@@ -34,7 +34,11 @@ export class ProductListPage {
   nextCursor: string | null;
   hasMore: boolean;
 
-  constructor(items: ProductOutput[], nextCursor: string | null = null, hasMore = false) {
+  constructor(
+    items: ProductOutput[],
+    nextCursor: string | null = null,
+    hasMore = false,
+  ) {
     this.items = items;
     this.nextCursor = nextCursor;
     this.hasMore = hasMore;

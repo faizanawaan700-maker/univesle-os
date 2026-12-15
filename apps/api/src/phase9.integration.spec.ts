@@ -137,6 +137,12 @@ describe("Phase 9 — correlation ids, outbox and readiness", () => {
       quantityDelta: 5,
       reason: "count",
     }, { "idempotency-key": `outbox-adjust-${runId}` })).status).toBe(201);
+    // A count establishes quantity but not cost; seed an established average so
+    // the sale below is a legitimate stock-out.
+    await database.inventory.update({
+      where: { productId },
+      data: { averageCost: "8.00" },
+    });
 
     const sale = await request("/business/sales", "POST", {
       items: [{ productId, quantity: 2 }],

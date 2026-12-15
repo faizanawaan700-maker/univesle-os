@@ -8,6 +8,7 @@ import type { INestApplication } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
 import { randomUUID } from "node:crypto";
 import { database } from "@ubos/database";
+import { hashPassword } from "./auth/password";
 import { AppModule } from "./app.module";
 
 const FRONTEND_ORIGIN = process.env.FRONTEND_ORIGIN ?? "http://localhost:3000";
@@ -261,6 +262,148 @@ describe("Phase 5 — invitations, roles, members, branches", () => {
     expect(ownerRole.key).toBe("owner");
   });
 
+  it("preserves an owner during concurrent owner demotion and removal attempts", async () => {
+    const ownerA = await register(
+      `${emailPrefix}race-a@example.com`,
+      "Race Owner A",
+      "Race Owner Organization",
+    );
+    expect(ownerA.status).toBe(201);
+    const organizationId = ownerA.user.organizations[0]!.id;
+    const ownerRole = await database.role.findFirstOrThrow({
+      where: { organizationId, key: "owner" },
+      select: { id: true },
+    });
+    const ownerAMembership = await database.organizationMember.findUniqueOrThrow({
+      where: {
+        organizationId_userId: {
+          organizationId,
+          userId: ownerA.user.id,
+        },
+      },
+    });
+    const ownerBEmail = `${emailPrefix}race-b@example.com`;
+    const ownerB = await database.user.create({
+      data: {
+        email: ownerBEmail,
+        name: "Race Owner B",
+        passwordHash: await hashPassword(password),
+      },
+    });
+    const ownerBMembership = await database.organizationMember.create({
+      data: {
+        organizationId,
+        userId: ownerB.id,
+        roleId: ownerRole.id,
+      },
+    });
+    const ownerBCookie = await login(ownerBEmail);
+    expect(
+      (
+        await request("/organizations/current", "GET", {
+          cookie: ownerBCookie,
+          organizationId,
+        })
+      ).status,
+    ).toBe(200);
+
+    const staffRoleResponse = await request("/business/team/roles", "POST", {
+      cookie: ownerA.cookie,
+      organizationId,
+      body: { name: "Race Staff", key: `race-staff-${runId}`, permissions: [] },
+    });
+    expect(staffRoleResponse.status).toBe(201);
+    const staffRole = (await staffRoleResponse.json()) as { id: string };
+
+    const demotionResponses = await Promise.all([
+      request(
+        `/business/team/members/${ownerAMembership.id}/role`,
+        "PATCH",
+        {
+          cookie: ownerA.cookie,
+          organizationId,
+          body: { roleId: staffRole.id },
+        },
+      ),
+      request(
+        `/business/team/members/${ownerBMembership.id}/role`,
+        "PATCH",
+        {
+          cookie: ownerBCookie,
+          organizationId,
+          body: { roleId: staffRole.id },
+        },
+      ),
+    ]);
+    const demotionStatuses = demotionResponses.map(({ status }) => status);
+    expect(demotionStatuses.filter((status) => status === 200)).toHaveLength(1);
+    expect(
+      demotionStatuses.every((status) =>
+        [200, 403, 409].includes(status),
+      ),
+    ).toBe(true);
+    expect(
+      await database.organizationMember.count({
+        where: { organizationId, role: { key: "owner" } },
+      }),
+    ).toBe(1);
+
+    const remainingOwner = await database.organizationMember.findFirstOrThrow({
+      where: { organizationId, role: { key: "owner" } },
+      select: { id: true, userId: true },
+    });
+    const remainingOwnerCookie =
+      remainingOwner.userId === ownerA.user.id ? ownerA.cookie : ownerBCookie;
+    const demotedMemberId =
+      remainingOwner.id === ownerAMembership.id
+        ? ownerBMembership.id
+        : ownerAMembership.id;
+    const restored = await request(
+      `/business/team/members/${demotedMemberId}/role`,
+      "PATCH",
+      {
+        cookie: remainingOwnerCookie,
+        organizationId,
+        body: { roleId: ownerRole.id },
+      },
+    );
+    expect(restored.status).toBe(200);
+    expect(
+      await database.organizationMember.count({
+        where: { organizationId, role: { key: "owner" } },
+      }),
+    ).toBe(2);
+
+    const removalResponses = await Promise.all([
+      request(`/business/team/members/${ownerBMembership.id}`, "DELETE", {
+        cookie: ownerA.cookie,
+        organizationId,
+      }),
+      request(`/business/team/members/${ownerAMembership.id}`, "DELETE", {
+        cookie: ownerBCookie,
+        organizationId,
+      }),
+    ]);
+    const removalStatuses = removalResponses.map(({ status }) => status);
+    const removalBodies = await Promise.all(
+      removalResponses.map((response) => response.text()),
+    );
+    if (removalStatuses.filter((status) => status === 200).length !== 1) {
+      throw new Error(JSON.stringify({ removalStatuses, removalBodies }));
+    }
+    expect(
+      removalStatuses.every((status) =>
+        [200, 403, 404, 409].includes(status),
+      ),
+    ).toBe(true);
+    const survivingOwner = await database.organizationMember.findMany({
+      where: { organizationId, role: { key: "owner" } },
+      select: { userId: true },
+    });
+    expect(survivingOwner).toHaveLength(1);
+    expect([ownerA.user.id, ownerB.id]).toContain(survivingOwner[0]!.userId);
+  });
+
   it("keeps branch access and members isolated between organizations", async () => {
     const ownerA = await register(
       `${emailPrefix}a@example.com`,
@@ -275,19 +418,23 @@ describe("Phase 5 — invitations, roles, members, branches", () => {
     const orgA = ownerA.user.organizations[0].id;
     const orgB = ownerB.user.organizations[0].id;
 
+    const memberRoleResponse = await request("/business/team/roles", "POST", {
+      cookie: ownerA.cookie,
+      organizationId: orgA,
+      body: {
+        name: "Branch Reader",
+        key: `branch-reader-${runId}`,
+        permissions: ["organization.read"],
+      },
+    });
+    expect(memberRoleResponse.status).toBe(201);
+    const memberRole = (await memberRoleResponse.json()) as { id: string };
     const memberInvite = await request("/business/team/invitations", "POST", {
       cookie: ownerA.cookie,
       organizationId: orgA,
       body: {
         email: `${emailPrefix}a-member@example.com`,
-        roleId: (
-          (await (
-            await request("/business/team/roles", "GET", {
-              cookie: ownerA.cookie,
-              organizationId: orgA,
-            })
-          ).json()) as Array<{ id: string }>
-        )[0].id,
+        roleId: memberRole.id,
       },
     });
     expect(memberInvite.status).toBe(201);
@@ -316,6 +463,19 @@ describe("Phase 5 — invitations, roles, members, branches", () => {
       body: { name: `Branch ${runId.slice(0, 8)}` },
     });
     const branchId = ((await branch.json()) as { id: string }).id;
+    const branchNotAssignedResponse = await request(
+      "/business/branches",
+      "POST",
+      {
+        cookie: ownerA.cookie,
+        organizationId: orgA,
+        body: { name: `Unassigned Branch ${runId.slice(0, 8)}` },
+      },
+    );
+    expect(branchNotAssignedResponse.status).toBe(201);
+    const branchNotAssignedId = (
+      (await branchNotAssignedResponse.json()) as { id: string }
+    ).id;
 
     const assigned = await request(
       `/business/team/members/${memberId}/branches`,
@@ -332,9 +492,26 @@ describe("Phase 5 — invitations, roles, members, branches", () => {
       cookie: memberCookie,
       organizationId: orgA,
     });
+    expect(mine.status).toBe(200);
     expect(
       ((await mine.json()) as Array<{ id: string }>).map((item) => item.id),
     ).toEqual([branchId]);
+    const deniedBranchGrant = await request(
+      `/business/team/members/${memberId}/branches`,
+      "PATCH",
+      {
+        cookie: memberCookie,
+        organizationId: orgA,
+        body: { branchIds: [branchNotAssignedId] },
+      },
+    );
+    expect(deniedBranchGrant.status).toBe(403);
+    expect(
+      await database.branchAccess.findMany({
+        where: { organizationId: orgA, memberId },
+        select: { branchId: true },
+      }),
+    ).toEqual([{ branchId }]);
 
     // An organization-B branch cannot be granted by an organization-A admin.
     const branchB = await request("/business/branches", "POST", {

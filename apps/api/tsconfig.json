@@ -13,7 +13,13 @@
     "incremental": true,
     "strictPropertyInitialization": false,
     "skipLibCheck": true,
-    "types": ["node", "jest"]
+    "types": ["node", "jest"],
+    "baseUrl": ".",
+    "paths": {
+      "/*": ["src/*"],
+      "products.service": ["src/products/products.service.ts"]
+    },
+    "moduleResolution": "node"
   },
   "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "dist", "test"]

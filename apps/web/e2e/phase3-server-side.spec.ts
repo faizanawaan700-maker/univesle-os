@@ -6,7 +6,10 @@
  */
 import { test, expect, type APIRequestContext } from "@playwright/test";
 
-const API = "http://127.0.0.1:4000";
+const API = process.env.API_BASE_URL ?? "http://127.0.0.1:4000";
+const WEB_ORIGIN = new URL(
+  process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000",
+).origin;
 const password = "phase3-browser-test-password";
 
 type Workspace = { organizationId: string; headers: Record<string, string> };
@@ -18,7 +21,7 @@ async function registerWorkspace(
   // Registration is throttled (8/min/IP). Wait out a 429 instead of weakening
   // the production security control for tests.
   let response = await request.post(`${API}/auth/register`, {
-    headers: { origin: "http://127.0.0.1:3000" },
+    headers: { origin: WEB_ORIGIN },
     data: {
       email: `phase3-${label}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`,
       password,
@@ -30,7 +33,7 @@ async function registerWorkspace(
     const retryAfter = Number(response.headers()["retry-after"] ?? 15);
     await new Promise((resolve) => setTimeout(resolve, (retryAfter + 1) * 1000));
     response = await request.post(`${API}/auth/register`, {
-      headers: { origin: "http://127.0.0.1:3000" },
+      headers: { origin: WEB_ORIGIN },
       data: {
         email: `phase3-${label}-retry${attempt}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`,
         password,
@@ -49,7 +52,7 @@ async function registerWorkspace(
   return {
     organizationId,
     headers: {
-      origin: "http://127.0.0.1:3000",
+      origin: WEB_ORIGIN,
       cookie,
       "x-organization-id": organizationId,
     },
@@ -140,6 +143,29 @@ test.describe("Phase 3 pagination and filters", () => {
   }) => {
     const workspace = await registerWorkspace(request, "movements");
     const product = await createProduct(request, workspace, "Movement product");
+    // The loop below includes a reduction (-1). Establish the cost first with a
+    // purchase receipt so reducing stock is a legitimate stock-out.
+    const pricingSupplier = await request.post(`${API}/business/suppliers`, {
+      headers: {
+        ...workspace.headers,
+        "idempotency-key": `mv-supplier-${Date.now()}`,
+      },
+      data: { name: `Movement supplier ${Date.now()}` },
+    });
+    expect(pricingSupplier.status()).toBe(201);
+    const pricingSupplierId = ((await pricingSupplier.json()) as { id: string }).id;
+    const priced = await request.post(`${API}/business/purchases`, {
+      headers: {
+        ...workspace.headers,
+        "idempotency-key": `mv-price-${Date.now()}`,
+      },
+      data: {
+        supplierId: pricingSupplierId,
+        invoiceNumber: `MV-${Date.now()}`,
+        items: [{ productId: product.id, quantity: 20, unitCost: "10.00" }],
+      },
+    });
+    expect(priced.status()).toBe(201);
     for (const delta of [5, 3, -1]) {
       const response = await request.post(
         `${API}/business/inventory/adjustments`,

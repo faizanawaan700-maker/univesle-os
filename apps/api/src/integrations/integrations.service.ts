@@ -10,6 +10,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { OrganizationContext } from "../common/http-context";
 import { runTransaction } from "../common/transactions";
 import { IngestEventDto, UpdateSettingsDto } from "./integrations.dto";
+import { decryptWebhookSecret, encryptWebhookSecret } from "./webhook-secret-crypto";
 
 const MAX_SKEW_SECONDS = 300;
 
@@ -70,15 +71,16 @@ export class IntegrationsService {
 
   /**
    * Creates or rotates the organization's webhook secret for a provider. The
-   * secret is returned once; only its digest is persisted.
+   * secret is returned once; it is persisted only in encrypted form.
    */
   async setWebhookSecret(provider: string, org: OrganizationContext, actorId: string) {
-    const secret = randomBytes(24).toString("base64url");
+    const secret = randomBytes(32).toString("base64url");
+    const encrypted = encryptWebhookSecret(secret);
     return runTransaction(async (tx) => {
       await tx.webhookEndpoint.upsert({
         where: { organizationId_provider: { organizationId: org.id, provider } },
-        create: { organizationId: org.id, provider, secret },
-        update: { secret, isActive: true, rotatedAt: new Date() },
+        create: { organizationId: org.id, provider, secret: encrypted },
+        update: { secret: encrypted, isActive: true, rotatedAt: new Date() },
       });
       await tx.auditLog.create({
         data: {
@@ -104,14 +106,15 @@ export class IntegrationsService {
   }
 
   private async resolveSecret(provider: string, org: OrganizationContext): Promise<string | undefined> {
-    // NOTE: HMAC verification needs the original secret, so the stored value is
-    // the secret itself (already high-entropy and generated server-side), not a
-    // digest. It is never returned by any read endpoint.
+    // HMAC verification needs the original secret, so it is stored encrypted
+    // (AES-256-GCM) rather than hashed. Legacy plaintext rows decrypt to
+    // undefined and therefore fail closed.
     const endpoint = await database.webhookEndpoint.findUnique({
       where: { organizationId_provider: { organizationId: org.id, provider } },
       select: { secret: true, isActive: true },
     });
-    return endpoint?.isActive ? endpoint.secret : undefined;
+    if (!endpoint?.isActive) return undefined;
+    return decryptWebhookSecret(endpoint.secret);
   }
 
   /** Stores a verified event exactly once; a duplicate delivery is acknowledged. */

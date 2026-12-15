@@ -50,6 +50,7 @@ import {
   JournalQueryDto,
 } from "./operations.dto";
 import { calculateInvoiceAmounts, outstandingBalance } from "./money";
+import { inventoryValuationStatus, resolveInventoryUnitCost } from "./inventory-cost";
 import { OutboundService } from "../integrations/outbound.service";
 import { ACCOUNT, LedgerService } from "../accounting/ledger.service";
 
@@ -92,34 +93,46 @@ export class OperationsService {
     private readonly ledger: LedgerService,
   ) {}
 
+  private async lockInventoryProducts(
+    tx: Tx,
+    organizationId: string,
+    productIds: string[],
+  ) {
+    for (const productId of [...new Set(productIds)].sort()) {
+      await tx.$queryRaw`
+        SELECT "id"
+        FROM "Product"
+        WHERE "organizationId" = ${organizationId} AND "id" = ${productId}
+        FOR UPDATE
+      `;
+    }
+  }
+
   /**
    * Moving weighted average unit cost (OPS-08 costing policy).
    *
-   * The average is derived from what the organization actually paid on receipts
-   * (`PurchaseInvoiceItem.unitCost`) weighted by quantity. With no receipts the
-   * product's recorded cost price is used.
+   * The average is maintained on the inventory row and is updated only for
+   * receipts. On-hand stock with a zero average has NO established cost, so the
+   * shared resolver fails closed instead of substituting the product cost price
+   * or silently recognising a zero COGS.
    */
   private async averageUnitCost(tx: Tx, organizationId: string, productId: string) {
-    const purchases = await tx.purchaseInvoiceItem.findMany({
-      where: { organizationId, productId, purchaseInvoice: { status: { not: "voided" } } },
-      select: { quantity: true, unitCost: true },
-      orderBy: { id: "desc" },
-      take: 500,
-    });
-    let totalQuantity = 0;
-    let totalValue = new Prisma.Decimal(0);
-    for (const purchase of purchases) {
-      totalQuantity += purchase.quantity;
-      totalValue = totalValue.plus(new Prisma.Decimal(purchase.unitCost).mul(purchase.quantity));
-    }
-    if (totalQuantity === 0) {
-      const product = await tx.product.findFirst({
+    const [inventory, product] = await Promise.all([
+      tx.inventory.findFirst({
+        where: { organizationId, productId },
+        select: { averageCost: true, quantity: true },
+      }),
+      tx.product.findFirst({
         where: { id: productId, organizationId },
-        select: { costPrice: true },
-      });
-      return new Prisma.Decimal(product?.costPrice ?? 0);
-    }
-    return totalValue.div(totalQuantity).toDecimalPlaces(4);
+        select: { costPrice: true, name: true },
+      }),
+    ]);
+    return resolveInventoryUnitCost({
+      quantity: inventory?.quantity ?? 0,
+      averageCost: inventory?.averageCost ?? 0,
+      productCostPrice: product?.costPrice ?? 0,
+      productName: product?.name,
+    }).toDecimalPlaces(6);
   }
   async listCategories(org: OrganizationContext) {
     return database.productCategory.findMany({
@@ -239,7 +252,7 @@ export class OperationsService {
           select: { ...PRODUCT_SELECT, createdAt: true },
         });
       const product = await tx.product.update({
-        where: { id },
+        where: { id, organizationId: org.id },
         data: { isActive },
         select: { ...PRODUCT_SELECT, createdAt: true },
       });
@@ -284,7 +297,7 @@ export class OperationsService {
       if (input.isActive !== undefined) data.isActive = input.isActive;
 
       const product = await tx.product.update({
-        where: { id },
+        where: { id, organizationId: org.id },
         data,
         select: PRODUCT_SELECT,
       });
@@ -368,11 +381,30 @@ export class OperationsService {
       });
       if (!product) throw new NotFoundException("Product was not found.");
 
+      await this.lockInventoryProducts(tx, org.id, [product.id]);
       await tx.inventory.upsert({
         where: { productId: product.id },
         create: { organizationId: org.id, productId: product.id, quantity: 0 },
         update: {},
       });
+      // An adjustment that removes stock is a stock issue in everything but name.
+      // Without this check stock could be drained from a row that has no
+      // established cost, leaving an unpriced position and no COGS anywhere.
+      if (input.quantityDelta < 0) {
+        const current = await tx.inventory.findFirst({
+          where: { organizationId: org.id, productId: product.id },
+          select: { averageCost: true, quantity: true },
+        });
+        if (inventoryValuationStatus({
+          quantity: current?.quantity ?? 0,
+          averageCost: current?.averageCost ?? 0,
+        }) === "VALUATION_UNKNOWN") {
+          throw new ConflictException(
+            "Inventory valuation is outstanding: on-hand stock has no established average cost. " +
+              "Record a purchase receipt that prices this stock before reducing it.",
+          );
+        }
+      }
       const where = {
         organizationId: org.id,
         productId: product.id,
@@ -468,7 +500,7 @@ export class OperationsService {
       if (input.marketingConsent !== undefined) data.marketingConsent = input.marketingConsent;
 
       const customer = await tx.customer.update({
-        where: { id },
+        where: { id, organizationId: org.id },
         data,
       });
       await this.audit(tx, org.id, actorId, "customer.updated", "customer", id);
@@ -533,7 +565,7 @@ export class OperationsService {
       if (input.notes !== undefined) data.notes = input.notes === null ? null : input.notes.trim() || null;
 
       const supplier = await tx.supplier.update({
-        where: { id },
+        where: { id, organizationId: org.id },
         data,
       });
       await this.audit(tx, org.id, actorId, "supplier.updated", "supplier", id);
@@ -585,6 +617,7 @@ export class OperationsService {
       }
 
       const products = await this.findInvoiceProducts(tx, org.id, input.items.map((item) => item.productId));
+      await this.lockInventoryProducts(tx, org.id, [...products.keys()]);
       const lines = input.items.map((item) => {
         const product = products.get(item.productId);
         if (!product || !product.isActive) throw new NotFoundException("An invoice product was not found.");
@@ -828,6 +861,11 @@ export class OperationsService {
             lineTotal: new Prisma.Decimal(item.unitCost).mul(item.quantity).toDecimalPlaces(2),
           };
         });
+        await this.lockInventoryProducts(
+          tx,
+          org.id,
+          lines.map(({ product }) => product.id),
+        );
         const totals = calculateInvoiceAmounts(
           lines.map(({ quantity, unitCost }) => ({ quantity, unitPrice: unitCost })),
           input.tax ?? "0",
@@ -856,17 +894,57 @@ export class OperationsService {
         });
 
         for (const line of lines) {
+          const existing = await tx.inventory.findFirst({
+            where: { organizationId: org.id, productId: line.product.id },
+            select: { quantity: true, averageCost: true },
+          });
+          const existingQuantity = existing?.quantity ?? 0;
+          const storedAverage = new Prisma.Decimal(existing?.averageCost ?? 0);
+          // Moving weighted average: the prior on-hand value is the prior quantity
+          // at the stored average. A product with NO on-hand stock has no average
+          // yet, and only then may the incoming unit cost stand in for it.
+          //
+          // On-hand stock with a zero average is UNPRICED, not free. Blending it as
+          // zero would fabricate a valuation for goods whose cost was never known
+          // (100 unknown units + 10 @ 500 must not average to 45.45), so the
+          // receipt fails closed and requires the unpriced stock to be resolved
+          // first. No historical cost is invented here.
+          if (
+            existingQuantity > 0 &&
+            inventoryValuationStatus({ quantity: existingQuantity, averageCost: storedAverage }) ===
+              "VALUATION_UNKNOWN"
+          ) {
+            throw new ConflictException(
+              `Cannot receive ${line.product.name}: ${existingQuantity} units are on hand with no established average cost. ` +
+                "Resolve the existing valuation before adding new stock to this product.",
+            );
+          }
+          const existingCost =
+            existingQuantity > 0 ? storedAverage : new Prisma.Decimal(line.unitCost);
+          const newQuantity = existingQuantity + line.quantity;
+          const newAverage =
+            newQuantity > 0
+              ? existingCost
+                  .mul(existingQuantity)
+                  .plus(line.unitCost.mul(line.quantity))
+                  .div(newQuantity)
+                  .toDecimalPlaces(6)
+              : new Prisma.Decimal(0);
           await tx.inventory.upsert({
             where: { productId: line.product.id },
             create: {
               organizationId: org.id,
               productId: line.product.id,
               quantity: line.quantity,
+              averageCost: line.unitCost,
             },
-            update: { quantity: { increment: line.quantity } },
+            update: {
+              quantity: { increment: line.quantity },
+              averageCost: newAverage,
+            },
           });
           await tx.product.update({
-            where: { id: line.product.id },
+            where: { id: line.product.id, organizationId: org.id },
             data: { costPrice: line.unitCost },
           });
           await tx.stockMovement.create({
@@ -1098,7 +1176,13 @@ export class OperationsService {
     const uniqueIds = [...new Set(ids)];
     const found = await tx.product.findMany({
       where: { organizationId, id: { in: uniqueIds } },
-      select: { id: true, name: true, unitPrice: true, isActive: true },
+      select: {
+        id: true,
+        name: true,
+        unitPrice: true,
+        costPrice: true,
+        isActive: true,
+      },
     });
     return new Map(found.map((product) => [product.id, product]));
   }
@@ -1191,7 +1275,7 @@ export class OperationsService {
         throw new ConflictException("Branch name already in use.");
       }
       const updated = await tx.branch.update({
-        where: { id },
+        where: { id, organizationId: org.id },
         data: { name },
       });
       await this.audit(tx, org.id, actorId, "branch.updated", "branch", updated.id);
@@ -1294,7 +1378,7 @@ export class OperationsService {
 
     return runTransaction(async (tx) => {
       const updated = await tx.account.update({
-        where: { id },
+        where: { id, organizationId: org.id },
         data: {
           code: input.code || undefined,
           name: input.name || undefined,

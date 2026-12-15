@@ -2970,6 +2970,7 @@ export const InventoryScalarFieldEnum = {
   organizationId: 'organizationId',
   productId: 'productId',
   quantity: 'quantity',
+  averageCost: 'averageCost',
   updatedAt: 'updatedAt'
 } as const
 

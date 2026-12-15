@@ -63,12 +63,36 @@ export class AiService {
       take: 50,
       include: { actor: { select: { id: true, name: true } } },
     });
-    return proposals.map((proposal) => ({
-      id: proposal.id,
-      createdAt: proposal.createdAt,
-      actor: proposal.actor,
-      metadata: proposal.metadata,
-    }));
+    if (proposals.length === 0) return [];
+
+    // Current status is derived from the append-only event stream: a proposal is
+    // APPROVED if and only if a matching `ai.proposal_approved` event exists.
+    const approvals = await database.auditLog.findMany({
+      where: {
+        organizationId: org.id,
+        action: "ai.proposal_approved",
+        entityType: "ai_proposal",
+        entityId: { in: proposals.map(({ id }) => id) },
+      },
+      select: { entityId: true, actor: { select: { id: true, name: true } } },
+    });
+    const approvedBy = new Map(
+      approvals.map(({ entityId, actor }) => [entityId, actor]),
+    );
+
+    return proposals.map((proposal) => {
+      const approval = approvedBy.get(proposal.id);
+      return {
+        id: proposal.id,
+        createdAt: proposal.createdAt,
+        actor: proposal.actor,
+        metadata: {
+          ...(proposal.metadata as Record<string, unknown> | null),
+          status: approval ? "APPROVED" : "PENDING_APPROVAL",
+          ...(approval ? { approvedBy: approval } : {}),
+        },
+      };
+    });
   }
 
   async createProposal(
@@ -120,11 +144,23 @@ export class AiService {
       });
       if (!proposal) throw new NotFoundException("Proposal was not found.");
       const metadata = (proposal.metadata ?? {}) as Record<string, unknown>;
-      if (metadata.status !== "PENDING_APPROVAL") {
+      const alreadyApproved = await tx.auditLog.findFirst({
+        where: {
+          organizationId: org.id,
+          action: "ai.proposal_approved",
+          entityType: "ai_proposal",
+          entityId: proposalId,
+        },
+        select: { id: true },
+      });
+      if (metadata.status !== "PENDING_APPROVAL" || alreadyApproved) {
         throw new BadRequestException(
           "Only pending proposals can be approved.",
         );
       }
+      // Audit history is append-only: the `ai.proposal_created` record is never
+      // modified. The approval is recorded as a new authoritative event, and the
+      // proposal's current status is derived from the event stream on read.
       await tx.auditLog.create({
         data: {
           organizationId: org.id,
@@ -132,7 +168,12 @@ export class AiService {
           action: "ai.proposal_approved",
           entityType: "ai_proposal",
           entityId: proposalId,
-          metadata: { kind: String(metadata.kind ?? "unknown") },
+          metadata: {
+            kind: String(metadata.kind ?? "unknown"),
+            status: "APPROVED",
+            decidedBy: actorId,
+            decidedAt: new Date().toISOString(),
+          } satisfies Prisma.InputJsonObject,
         },
       });
       return {
@@ -232,23 +273,24 @@ export class AiService {
         return { invoiceCount: count, outstanding: outstanding.toFixed(2) };
       }
       case "inventory_value": {
+        // OPS-08 (2026-11-08) locks moving weighted-average costing, so the
+        // valuation basis is the maintained Inventory.averageCost, not the
+        // product's latest purchase price.
         const rows = await database.inventory.findMany({
           where: { organizationId: org.id },
-          select: { quantity: true, product: { select: { costPrice: true } } },
+          select: { quantity: true, averageCost: true },
         });
         const value = rows.reduce(
           (total, row) =>
             total.plus(
-              new Prisma.Decimal(row.product.costPrice).mul(row.quantity),
+              new Prisma.Decimal(row.averageCost).mul(row.quantity),
             ),
           new Prisma.Decimal(0),
         );
         return {
           units: rows.reduce((total, row) => total + row.quantity, 0),
           estimatedValue: value.toDecimalPlaces(2).toFixed(2),
-          basis: "latest_purchase_cost_estimate",
-          limitation:
-            "Operational estimate only; costing policy is not yet approved.",
+          basis: "moving_weighted_average_cost",
         };
       }
       default:

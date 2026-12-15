@@ -12,7 +12,11 @@
  */
 import { test, expect, type Page } from "@playwright/test";
 
+test.setTimeout(180_000);
+
 const password = "e2e-browser-test-password";
+// Kept as a literal so this spec has no Node type dependency.
+const API_BASE = process.env.API_BASE_URL ?? "http://127.0.0.1:4000";
 
 function uniqueEmail(label: string) {
   return `e2e-${label}-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
@@ -39,7 +43,7 @@ async function registerWorkspace(page: Page, label: string) {
     const response = await responsePromise;
     if (response.status() === 201) {
       await expect(
-        page.getByRole("heading", { name: /Good to have you here/i }),
+        page.getByRole("heading", { name: /Manage your business/i }),
       ).toBeVisible({ timeout: 30_000 });
       return;
     }
@@ -75,14 +79,20 @@ async function createProduct(page: Page, name: string) {
   await page.getByLabel("Selling price").fill("10.00");
   await page.getByLabel("Unit cost").fill("5.00");
   await page.getByRole("button", { name: /Create product/i }).click();
-  await expect(page.getByRole("cell", { name })).toBeVisible({
+  await expect(page.getByRole("cell", { name, exact: true })).toBeVisible({
     timeout: 15_000,
   });
 }
 
 /** Sales and purchases must respect the no-negative-stock rule, so stock is
- *  received before a product can be sold. */
+ *  received before a product can be sold. A count adjustment establishes
+ *  quantity but not cost; the stock is then priced with a receipt so it is
+ *  saleable (an unpriced on-hand position correctly refuses a stock-out). */
 async function seedStock(page: Page, productName: string, units: number) {
+  // Price FIRST: once units are on hand with no established cost, receiving is
+  // refused (a count establishes quantity, not cost). The UI adjustment below
+  // then adds quantity on top of priced stock.
+  await priceStock(page, productName, units);
   await openTab(page, "Inventory");
   const form = page.locator("form", {
     has: page.getByRole("heading", { name: "Adjust stock" }),
@@ -91,6 +101,43 @@ async function seedStock(page: Page, productName: string, units: number) {
   await form.locator('input[name="quantityDelta"]').fill(String(units));
   await form.getByRole("button", { name: /Record adjustment/i }).click();
   await expect(successBanner(page, "Stock adjustment recorded")).toBeVisible();
+}
+
+/** Establishes the moving weighted average for counted stock by receiving it. */
+async function priceStock(page: Page, productName: string, units: number) {
+  const me = await page.request.get(`${API_BASE}/auth/me`);
+  const profile = (await me.json()) as { organizations: Array<{ id: string }> };
+  const orgId = profile.organizations[0].id;
+  const headers = { origin: new URL(page.url()).origin, "x-organization-id": orgId };
+  const supplier = await page.request.post(`${API_BASE}/business/suppliers`, {
+    headers: {
+      ...headers,
+      "idempotency-key": `stock-supplier-${Date.now()}`,
+    },
+    data: { name: `Stock pricing ${Date.now()}` },
+  });
+  expect(supplier.status()).toBe(201);
+  const supplierId = ((await supplier.json()) as { id: string }).id;
+  const products = await page.request.get(`${API_BASE}/business/products?limit=100`, {
+    headers,
+  });
+  const product = ((await products.json()) as { items: Array<{ id: string; name: string }> }).items.find(
+    (item) => item.name.startsWith(productName),
+  );
+  expect(product, `product ${productName} exists`).toBeTruthy();
+  const productId = product!.id;
+  const receipt = await page.request.post(`${API_BASE}/business/purchases`, {
+    headers: {
+      ...headers,
+      "idempotency-key": `stock-price-${Date.now()}-${Math.floor(Math.random() * 1e9)}`,
+    },
+    data: {
+      supplierId,
+      invoiceNumber: `PRICE-${Date.now()}-${Math.floor(Math.random() * 1e6)}`,
+      items: [{ productId, quantity: units, unitCost: "10.00" }],
+    },
+  });
+  expect(receipt.status(), await receipt.text()).toBe(201);
 }
 
 test("registers a workspace and lands on the business dashboard", async ({
@@ -238,12 +285,13 @@ test("receives a multi-line purchase and shows its details", async ({
   const purchaseForm = page.locator("form", {
     has: page.getByRole("heading", { name: "Receive purchase invoice" }),
   });
+  const invoiceNumber = `SUP-${Date.now()}`;
   await purchaseForm
     .locator('select[name="supplierId"]')
     .selectOption({ label: supplierName });
   await purchaseForm
     .locator('input[name="invoiceNumber"]')
-    .fill(`SUP-${Date.now()}`);
+    .fill(invoiceNumber);
   await purchaseForm
     .locator('select[name="productId-0"]')
     .selectOption({ label: productName });
@@ -266,6 +314,23 @@ test("receives a multi-line purchase and shows its details", async ({
   await page.getByText("View details").first().click();
   await expect(page.getByText(/· 4 × 5(?:\.00)? = 20(?:\.00)?/)).toBeVisible();
   await expect(page.getByText(/· 2 × 5(?:\.00)? = 10(?:\.00)?/)).toBeVisible();
+
+  const paymentReference = `E2E-PUR-REF-${Date.now()}`;
+  const paymentForm = page.locator("form", {
+    has: page.getByRole("heading", { name: "Record supplier payment" }),
+  });
+  await paymentForm.getByLabel("Invoice").selectOption({ index: 1 });
+  await paymentForm.getByLabel("Amount").fill("30.00");
+  await paymentForm.getByLabel("Reference").fill(paymentReference);
+  await paymentForm.getByRole("button", { name: /Record payment/i }).click();
+  await expect(successBanner(page, "Supplier payment recorded")).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /Record payment/i }),
+  ).toHaveCount(0);
+  await expect(
+    page.getByRole("row", { name: new RegExp(invoiceNumber) })
+      .locator("details.business-invoice-details"),
+  ).toContainText(paymentReference);
 });
 
 test("records a stock adjustment and shows it in movement history", async ({

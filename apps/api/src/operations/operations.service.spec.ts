@@ -230,7 +230,8 @@ describe("OperationsService.updateProduct", () => {
     );
 
     const updateCall = mockProductUpdate.mock.calls[0][0];
-    expect(updateCall.where).toEqual({ id: productId });
+    // The write must be tenant-scoped atomically, not just guarded by a prior read.
+    expect(updateCall.where).toEqual({ id: productId, organizationId: organization.id });
     expect(updateCall.data).toEqual({ name: "Name" });
     expect(updateCall.data.inventory).toBeUndefined();
     expect(updateCall.select).toBeDefined();

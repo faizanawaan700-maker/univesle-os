@@ -5,6 +5,8 @@
  */
 import { test, expect } from "@playwright/test";
 
+const API = process.env.API_BASE_URL ?? "http://127.0.0.1:4000";
+
 test("registration cookie is scoped to the API and supports /auth/me, logout, and login", async ({ page, context }) => {
   test.setTimeout(180_000);
   const authResponses: Array<{ path: string; status: number }> = [];
@@ -19,9 +21,9 @@ test("registration cookie is scoped to the API and supports /auth/me, logout, an
 
   await page.goto("/");
   await expect.poll(() => apiOrigin, { timeout: 15_000 }).not.toBe("");
-  expect(apiOrigin).toMatch(/^http:\/\/(localhost|127\.0\.0\.1):4000$/);
+  expect(apiOrigin).toBe(new URL(API).origin);
   const webOrigin = new URL(page.url()).origin;
-  const expectedApiOrigin = `${new URL(webOrigin).protocol}//${new URL(webOrigin).hostname}:4000`;
+  const expectedApiOrigin = `${new URL(webOrigin).protocol}//${new URL(webOrigin).hostname}:${new URL(API).port}`;
   expect(apiOrigin).toBe(expectedApiOrigin);
   let email = "";
   let registered = false;
@@ -51,10 +53,11 @@ test("registration cookie is scoped to the API and supports /auth/me, logout, an
   const sessionCookies = (await context.cookies(apiOrigin)).filter((cookie) => cookie.name === "ubos_session");
   expect(sessionCookies).toHaveLength(1);
   expect(sessionCookies[0]).toMatchObject({ httpOnly: true, sameSite: "Lax", path: "/" });
-  await expect(page.getByRole("heading", { name: /Good to have you here/i })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: /Manage your business/i })).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => authResponses.some(({ path, status }) => path === "/auth/me" && status === 200)).toBe(true);
 
-  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.locator(".user-profile").click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
   await expect(page.getByRole("heading", { name: "Create your workspace" })).toBeVisible();
   await page.locator(".form-switch button").click();
   await page.getByLabel("Work email").fill(email);
@@ -64,6 +67,6 @@ test("registration cookie is scoped to the API and supports /auth/me, logout, an
   );
   await page.getByRole("button", { name: /Sign in/i }).click();
   expect((await loginResponsePromise).status()).toBe(200);
-  await expect(page.getByRole("heading", { name: /Good to have you here/i })).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("heading", { name: /Manage your business/i })).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => authResponses.filter(({ path, status }) => path === "/auth/me" && status === 200).length).toBeGreaterThanOrEqual(2);
 });

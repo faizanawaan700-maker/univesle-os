@@ -10,8 +10,10 @@ import { test, expect, request, type APIRequestContext } from "@playwright/test"
 
 
 // NOTE: kept as a literal so this spec has no Node type dependency.
-const API = "http://127.0.0.1:4000";
-const ORIGIN = "http://127.0.0.1:3000";
+const API = process.env.API_BASE_URL ?? "http://127.0.0.1:4000";
+const ORIGIN = new URL(
+  process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000",
+).origin;
 const password = "regression-suite-password";
 
 async function register(request: APIRequestContext, label: string) {
@@ -232,10 +234,26 @@ test("Phase 6: analytics reconciles to stored invoices and separates predictions
       },
     })
   ).json()) as { id: string };
-  await request.post(`${API}/business/inventory/adjustments`, {
-    headers: { ...ws.headers, "idempotency-key": `analytics-${Date.now()}` },
-    data: { productId: product.id, quantityDelta: 10, reason: "count" },
+  const supplierResponse = await request.post(`${API}/business/suppliers`, {
+    headers: ws.headers,
+    data: { name: "Analytics supplier" },
   });
+  expect(supplierResponse.status()).toBe(201);
+  const supplier = (await supplierResponse.json()) as { id: string };
+  for (const [index, unitCost] of ["5.00", "15.00"].entries()) {
+    const purchase = await request.post(`${API}/business/purchases`, {
+      headers: {
+        ...ws.headers,
+        "idempotency-key": `analytics-purchase-${index}-${Date.now()}`,
+      },
+      data: {
+        supplierId: supplier.id,
+        invoiceNumber: `AN-${Date.now()}-${index}`,
+        items: [{ productId: product.id, quantity: 10, unitCost }],
+      },
+    });
+    expect(purchase.status()).toBe(201);
+  }
   const sale = await request.post(`${API}/business/sales`, {
     headers: {
       ...ws.headers,
@@ -251,7 +269,14 @@ test("Phase 6: analytics reconciles to stored invoices and separates predictions
   );
   expect(analytics.status()).toBe(200);
   const body = (await analytics.json()) as {
-    facts: { sales: { total: string; invoiceCount: number } };
+    facts: {
+      sales: { total: string; invoiceCount: number };
+      inventory: {
+        units: number;
+        inventoryValueAtAverageCost: string;
+        valuationBasis: string;
+      };
+    };
     trends: { total: string };
     topProducts: Array<{ name: string; revenue: string }>;
     forecast: { generated: boolean; disclosure?: string };
@@ -259,6 +284,11 @@ test("Phase 6: analytics reconciles to stored invoices and separates predictions
   };
   expect(body.facts.sales.total).toBe("25.00");
   expect(body.facts.sales.invoiceCount).toBe(1);
+  expect(body.facts.inventory).toMatchObject({
+    units: 18,
+    inventoryValueAtAverageCost: "180.00",
+    valuationBasis: "moving_weighted_average",
+  });
   expect(body.trends.total).toBe("25.00");
   expect(body.topProducts[0]).toMatchObject({
     name: "Analytics product",
@@ -266,9 +296,7 @@ test("Phase 6: analytics reconciles to stored invoices and separates predictions
   });
   expect(body.forecast.generated).toBe(true);
   expect(body.forecast.disclosure).toMatch(/Prediction only/);
-  expect(body.limitations.join(" ")).toMatch(
-    /not an accounting-grade valuation/,
-  );
+  expect(body.limitations.join(" ")).toMatch(/persisted moving weighted-average cost/);
 });
 
 test("Phase 3: movement ledger pages, filters and stays tenant-scoped", async ({
