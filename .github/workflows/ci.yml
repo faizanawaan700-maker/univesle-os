@@ -190,10 +190,14 @@ jobs:
       API_HOST: 127.0.0.1
       PLAYWRIGHT_BASE_URL: http://127.0.0.1:3001
       WEBHOOK_SECRET_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
-      PLAYWRIGHT_OUTPUT_DIR: ${{ runner.temp }}/ubos-playwright-artifacts
-      PLAYWRIGHT_OUTPUT_DIR_PREFLIGHTED: "true"
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare Playwright output directory outside the repository
+        # runner.temp is only available inside a step; a job-level env block
+        # cannot reference the runner context. Export it through GITHUB_ENV.
+        run: |
+          echo "PLAYWRIGHT_OUTPUT_DIR=${{ runner.temp }}/ubos-playwright-artifacts" >> "$GITHUB_ENV"
+          echo "PLAYWRIGHT_OUTPUT_DIR_PREFLIGHTED=true" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
