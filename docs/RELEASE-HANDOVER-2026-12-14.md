@@ -173,7 +173,7 @@ Guards: local host only, source must be exactly `ubos_development`, restore alwa
 
 - Branch-level stock, transfers, or branch P&L — **not implemented**.
 - Multi-currency inventory.
-- Encrypted or off-site backups.
+- **Off-site**, **scheduled** or **key-managed** backups — the encrypted GPG pipeline is locally verified only (off-host destination, key custody and RPO/RTO are still owner decisions B-1…B-7).
 - Green hosted CI.
 - Any claim of IFRS/statutory compliance.
 - Production deployment readiness.
