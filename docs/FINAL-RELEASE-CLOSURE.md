@@ -1,7 +1,8 @@
 # UBOS — Final Release Closure (RC handover)
 
-Date: 2026-12-17 · Base commit: `88829d7` · Nothing staged, committed, pushed or
-deployed. Feature freeze maintained.
+Date: 2026-12-17 · Base commit: `88829d7` · Release candidate committed and
+pushed to `ci/github-actions` as `d5b9fe8` (owner-approved); hosted CI passed.
+No production deployment performed. Feature freeze maintained.
 
 ## 1. Clean snapshot build (fresh, isolated)
 
@@ -9,15 +10,15 @@ deployed. Feature freeze maintained.
 copies HEAD + working-tree sources to a new directory (no `node_modules`, no
 `dist`, no `.next`) and runs the dependency-ordered build:
 
-| Step | Command (in package dir) | Exit |
-| --- | --- | --- |
-| install_database | `npm ci --no-audit --no-fund` (packages/database) | 0 |
-| generate_prisma | `npm run generate` | 0 |
-| build_database | `npm run build` | 0 |
-| install_api | `npm ci --no-audit --no-fund` (apps/api) | 0 |
-| build_api | `npm run build` | 0 |
-| install_web | `npm ci --no-audit --no-fund` (apps/web) | 0 |
-| build_web | `npm run build` (NEXT_PUBLIC_API_URL=https://api.invalid.example) | 0 |
+| Step             | Command (in package dir)                                          | Exit |
+| ---------------- | ----------------------------------------------------------------- | ---- |
+| install_database | `npm ci --no-audit --no-fund` (packages/database)                 | 0    |
+| generate_prisma  | `npm run generate`                                                | 0    |
+| build_database   | `npm run build`                                                   | 0    |
+| install_api      | `npm ci --no-audit --no-fund` (apps/api)                          | 0    |
+| build_api        | `npm run build`                                                   | 0    |
+| install_web      | `npm ci --no-audit --no-fund` (apps/web)                          | 0    |
+| build_web        | `npm run build` (NEXT_PUBLIC_API_URL=https://api.invalid.example) | 0    |
 
 `SNAPSHOT_OK`. Artifacts present: `packages/database/dist/index.js`,
 `packages/database/src/generated/client/client.ts`, `apps/api/dist/main.js`,
@@ -25,23 +26,23 @@ copies HEAD + working-tree sources to a new directory (no `node_modules`, no
 
 ## 2. Tests against the clean snapshot (fresh isolated databases)
 
-| Suite | Command | Result |
-| --- | --- | --- |
-| API unit | `npm test` (apps/api, snapshot) | 238 passed / 10 suites, exit 0 |
-| API integration | `npm run test:integration` (apps/api, snapshot, fresh DB `ubos_verify_rc_20261215_142529`) | 68 passed / 10 suites, exit 0 |
-| Playwright | `playwright test` (apps/web, snapshot `.next-e2e`, fresh DB `ubos_verify_rc_e2e_143431`) | 36 passed (5.3m), exit 0 |
+| Suite           | Command                                                                                    | Result                         |
+| --------------- | ------------------------------------------------------------------------------------------ | ------------------------------ |
+| API unit        | `npm test` (apps/api, snapshot)                                                            | 238 passed / 10 suites, exit 0 |
+| API integration | `npm run test:integration` (apps/api, snapshot, fresh DB `ubos_verify_rc_20261215_142529`) | 68 passed / 10 suites, exit 0  |
+| Playwright      | `playwright test` (apps/web, snapshot `.next-e2e`, fresh DB `ubos_verify_rc_e2e_143431`)   | 36 passed (5.3m), exit 0       |
 
 Migrations applied to both fresh DBs before tests with `npm run migrate:deploy`.
 
 ## 3. Encrypted backup & recovery (isolated `ubos_verify_rc_20261215_142529` only)
 
-| Drill | Result |
-| --- | --- |
-| No key configured | fail-closed, refused, 0 files created |
-| Encrypted backup | `backup_ubos_verify_rc_20261215_142529_*.backup.gpg`, AES256 (OpenPGP symmetric, SHA512 S2K), 109326 bytes, plaintext never written to disk (piped pg_dump → gpg) |
-| Wrong key | decryption rejected (gpg exit 2) → PASS |
-| Tampered archive | rejected (gpg exit 2) → PASS |
-| Full restore to `ubos_rc_restore_711d0d0ac7` | PASS; integrity 11 tables match, 8 rows reconciled → PASS |
+| Drill                                        | Result                                                                                                                                                            |
+| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No key configured                            | fail-closed, refused, 0 files created                                                                                                                             |
+| Encrypted backup                             | `backup_ubos_verify_rc_20261215_142529_*.backup.gpg`, AES256 (OpenPGP symmetric, SHA512 S2K), 109326 bytes, plaintext never written to disk (piped pg_dump → gpg) |
+| Wrong key                                    | decryption rejected (gpg exit 2) → PASS                                                                                                                           |
+| Tampered archive                             | rejected (gpg exit 2) → PASS                                                                                                                                      |
+| Full restore to `ubos_rc_restore_711d0d0ac7` | PASS; integrity 11 tables match, 8 rows reconciled → PASS                                                                                                         |
 
 Defect fixed: Windows PowerShell 5.1 `Set-Content -Encoding UTF8` added a BOM to
 the temp passphrase file, so gpg encrypted with a BOM-prefixed passphrase while
@@ -68,8 +69,12 @@ normalise to a BOM-less ASCII temp file. Production database untouched.
   key refusal, healthy start with HTTPS origins (`/health/live` 200,
   `/health/ready` 200, `/auth/me` 401, CORS origin = FRONTEND_ORIGIN).
 - Procedure: `docs/PRODUCTION-DEPLOYMENT-PROCEDURE.md`.
-- Hosted CI and HTTPS production smoke tests: **prepared, not executed** (need
-  owner approval to commit/push).
+- Hosted CI: **EXECUTED and PASSED** on commit `d5b9fe8` — run
+  https://github.com/faizanawaan700-maker/univesle-os/actions/runs/50149181957
+  (Build and unit tests, PostgreSQL integration + security tests, Phase 9
+  script guards, Browser acceptance Chromium E2E: all success).
+- HTTPS production smoke tests: **prepared, not executed** (no production
+deployment has been authorized).
 
 ## 6. Changeset
 
