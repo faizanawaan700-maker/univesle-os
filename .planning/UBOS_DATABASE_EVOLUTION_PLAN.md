@@ -32,6 +32,15 @@ At minimum evaluate compound uniqueness on parent `(organizationId, id)` and com
 
 For `Payment`, enforce exactly one target (sale or purchase invoice) at the database layer if the selected schema/database approach supports a reliable check. Keep service validation too. A future generalized payment allocation model may supersede this constraint, so avoid migrations that make that later move needlessly difficult.
 
+## Phase 1 implementation checkpoint
+
+- `IdempotencyRecord` stores only digests for client keys and canonical request bodies. The unique key is organization + actor + operation + key digest; response status/body are committed in the same transaction as invoice, payment, or stock effects. Retention is indefinite until an explicit retention policy is selected.
+- The migration adds a payment exactly-one-target `CHECK ... NOT VALID`, which protects new/changed rows while allowing pre-existing violations to be inspected first. The local `ubos_development` preflight returned zero violations; a separate additive migration validates the constraint without changing payment rows.
+- `20261107110000_phase1_tenant_integrity` adds composite foreign keys for Product/category, Inventory/Product, StockMovement/Product, Sale/Customer, SaleItem/Sale and Product, PurchaseInvoice/Supplier, PurchaseInvoiceItem/invoice and Product, Payment/Sale and PurchaseInvoice, OrganizationMember/Role, and BranchAccess/OrganizationMember and Branch. Existing simple FKs and application-level organization-scoped checks remain in place.
+- The migration adds `BranchAccess.organizationId` by a nullable-add/member-based backfill/NOT NULL sequence. Explicit local preflight against `ubos_development` found 0 mismatches across 13 relationship groups and 0 existing BranchAccess rows. No violating rows were remediated or business rows rewritten.
+- Local verification found 15/15 new FKs validated, 0 post-migration mismatches, migration status up to date, and an empty Prisma schema diff. PostgreSQL integration tests exercise every cross-organization relationship and confirm existing nullable category/customer `SET NULL` behavior still works with composite `NO ACTION` guards.
+- The migration SQL was reviewed as additive: it contains no DROP, TRUNCATE, DELETE, reset, or table recreation. Prisma Client 7.10.1 was regenerated and the database package/API builds passed. Local migration permission does not authorize production changes.
+
 ## Costing alternatives
 
 | Method | Data needs | Benefits | Trade-offs |

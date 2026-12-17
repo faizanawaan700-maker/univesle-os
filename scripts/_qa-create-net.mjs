@@ -3,7 +3,12 @@ export default async function run(page) {
   const events = [];
   page.on("request", (r) => {
     if (r.url().includes("4000")) {
-      events.push({ dir: "req", method: r.method(), url: r.url(), body: r.postData() });
+      events.push({
+        dir: "req",
+        method: r.method(),
+        url: r.url(),
+        body: r.postData(),
+      });
     }
   });
   page.on("response", async (r) => {
@@ -17,7 +22,9 @@ export default async function run(page) {
       events.push({ dir: "res", status: r.status(), url: r.url(), body });
     }
   });
-  page.on("pageerror", (e) => events.push({ dir: "pageerror", message: String(e) }));
+  page.on("pageerror", (e) =>
+    events.push({ dir: "pageerror", message: String(e) }),
+  );
 
   const stamp = Date.now();
   await page.goto("http://localhost:3000/", { waitUntil: "domcontentloaded" });
@@ -35,8 +42,15 @@ export default async function run(page) {
   await page.fill('input[name="name"]', name);
   await page.fill('input[name="unitPrice"]', "42.50");
   await page.fill('input[name="costPrice"]', "30.00");
-  events.push({ dir: "before-click", value: await page.inputValue('input[name="name"]') });
+  events.push({
+    dir: "before-click",
+    value: await page.inputValue('input[name="name"]'),
+  });
   await page.getByRole("button", { name: /Create product/i }).click();
   await page.waitForTimeout(6000);
-  return { name, events, bodyTail: (await page.locator("body").innerText()).slice(-600) };
+  return {
+    name,
+    events,
+    bodyTail: (await page.locator("body").innerText()).slice(-600),
+  };
 }

@@ -10,7 +10,7 @@ NestJS controllers expose auth, organization, and `/business/*` routes. DTOs use
 
 - PATCH entity ID comes only from `:id`; remove duplicated `id` from update DTOs.
 - Define PATCH semantics: omitted means unchanged; explicit `null` means clear only for nullable fields; reject null for required fields.
-- Add `Idempotency-Key` to supported business mutations. Scope it server-side, bind to normalized request hash, replay original result for same hash, return conflict for key reuse with different request. Document expiration and in-progress behavior.
+- Require `Idempotency-Key` on sales, purchases, payments, and inventory adjustments. Keys are printable ASCII, 16–128 characters, and stored only as SHA-256 hashes. Scope by organization, actor, operation, and key; bind to a stable JSON request hash; replay status/body for the same request; return 409 for a different request. Records currently have indefinite retention; deletion policy and isolated database concurrency verification are release gates.
 - Keep organization ID derived from authorized header context, never accepted as an arbitrary body field.
 - Keep domain errors stable and non-sensitive; distinguish 400 invalid input, 401 unauthenticated, 403 forbidden, 404 unavailable scoped entity, 409 conflicts, and retryable server failures.
 

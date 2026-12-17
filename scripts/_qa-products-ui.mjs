@@ -11,7 +11,9 @@ export default async function run(page, ui) {
   out.steps.push({ step: "landing", snap: snap.slice(0, 1200) });
 
   // Register a disposable account if the landing page offers it.
-  const signUp = snap.match(/@(e\d+) (?:link|button) "([^"]*[Ss]ign up[^"]*)"/)?.[1];
+  const signUp = snap.match(
+    /@(e\d+) (?:link|button) "([^"]*[Ss]ign up[^"]*)"/,
+  )?.[1];
   if (signUp) {
     await ui.click(signUp);
     await page.waitForTimeout(800);
@@ -36,7 +38,9 @@ export default async function run(page, ui) {
   registered.password = await fill("Password", "ui-qa-password-12345");
 
   snap = await ui.snapshot();
-  const submit = snap.match(/@(e\d+) button "(?:Create account|Sign up|Register)"/)?.[1];
+  const submit = snap.match(
+    /@(e\d+) button "(?:Create account|Sign up|Register)"/,
+  )?.[1];
   if (submit) {
     await ui.click(submit);
     await page.waitForTimeout(3000);
@@ -67,36 +71,53 @@ export default async function run(page, ui) {
     price: await setField("Selling price", "42.50"),
     cost: await setField("Unit cost", "30.00"),
   });
-  const createBtn = (await ui.snapshot()).match(/@(e\d+) button "Create product"/)?.[1];
+  const createBtn = (await ui.snapshot()).match(
+    /@(e\d+) button "Create product"/,
+  )?.[1];
   if (createBtn) {
     await ui.click(createBtn);
     await page.waitForTimeout(2500);
   }
 
-  out.steps.push({ step: "after-create", hasRow: (await ui.snapshot({ full: true })).includes(name) });
+  out.steps.push({
+    step: "after-create",
+    hasRow: (await ui.snapshot({ full: true })).includes(name),
+  });
 
   // Search
   await setField("Search products", name);
   await page.waitForTimeout(1500);
-  out.steps.push({ step: "search", hasRow: (await ui.snapshot({ full: true })).includes(name) });
+  out.steps.push({
+    step: "search",
+    hasRow: (await ui.snapshot({ full: true })).includes(name),
+  });
 
   // Edit
-  const editBtn = (await ui.snapshot()).match(/@(e\d+) button "Edit [^"]*"/)?.[1];
+  const editBtn = (await ui.snapshot()).match(
+    /@(e\d+) button "Edit [^"]*"/,
+  )?.[1];
   if (editBtn) {
     await ui.click(editBtn);
     await page.waitForTimeout(900);
     await setField("Product name", renamed);
-    const saveBtn = (await ui.snapshot()).match(/@(e\d+) button "Save changes"/)?.[1];
+    const saveBtn = (await ui.snapshot()).match(
+      /@(e\d+) button "Save changes"/,
+    )?.[1];
     if (saveBtn) await ui.click(saveBtn);
     await page.waitForTimeout(2500);
   }
-  out.steps.push({ step: "after-edit", hasRenamed: (await ui.snapshot({ full: true })).includes(renamed) });
+  out.steps.push({
+    step: "after-edit",
+    hasRenamed: (await ui.snapshot({ full: true })).includes(renamed),
+  });
 
   // Reload persistence
   await page.reload({ waitUntil: "domcontentloaded" });
   await page.waitForTimeout(2500);
   snap = await ui.snapshot();
-  const tabAfterReload = snap.match(/@(e\d+) (?:button|tab|link) "Products"/)?.[1];
+  const tabAfterReload = snap.match(
+    /@(e\d+) (?:button|tab|link) "Products"/,
+  )?.[1];
   if (tabAfterReload) {
     await ui.click(tabAfterReload);
     await page.waitForTimeout(2000);
@@ -109,23 +130,34 @@ export default async function run(page, ui) {
   });
 
   // Archive
-  const archiveBtn = (await ui.snapshot()).match(/@(e\d+) button "Archive"/)?.[1];
+  const archiveBtn = (await ui.snapshot()).match(
+    /@(e\d+) button "Archive"/,
+  )?.[1];
   if (archiveBtn) {
     await ui.click(archiveBtn);
     await page.waitForTimeout(700);
-    const confirmBtn = (await ui.snapshot()).match(/@(e\d+) button "Archive product"/)?.[1];
+    const confirmBtn = (await ui.snapshot()).match(
+      /@(e\d+) button "Archive product"/,
+    )?.[1];
     if (confirmBtn) await ui.click(confirmBtn);
     await page.waitForTimeout(2500);
   }
-  out.steps.push({ step: "after-archive", visibleInActive: (await ui.snapshot({ full: true })).includes(renamed) });
+  out.steps.push({
+    step: "after-archive",
+    visibleInActive: (await ui.snapshot({ full: true })).includes(renamed),
+  });
 
   // Restore via the archived filter
-  const includeArchived = (await ui.snapshot()).match(/@(e\d+) checkbox "Include archived"/)?.[1];
+  const includeArchived = (await ui.snapshot()).match(
+    /@(e\d+) checkbox "Include archived"/,
+  )?.[1];
   if (includeArchived) {
     await ui.click(includeArchived);
     await page.waitForTimeout(2000);
   }
-  const restoreBtn = (await ui.snapshot()).match(/@(e\d+) button "Restore"/)?.[1];
+  const restoreBtn = (await ui.snapshot()).match(
+    /@(e\d+) button "Restore"/,
+  )?.[1];
   if (restoreBtn) {
     await ui.click(restoreBtn);
     await page.waitForTimeout(2500);

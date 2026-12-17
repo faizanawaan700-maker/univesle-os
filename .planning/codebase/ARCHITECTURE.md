@@ -25,7 +25,11 @@ All endpoints are under the API root (default `http://127.0.0.1:4000`):
 - Session token is 32 random bytes (base64url). Only its SHA-256 hash is persisted.
 - `AuthGuard` is a global guard. Routes marked `@Public()` (register/login) bypass it.
 - Session lookup validates expiry and deletes expired sessions.
-- Cookie: `ubos_session`, `httpOnly`, `sameSite: strict`, `secure` only in production, path `/`.
+- Cookie: `ubos_session`, `httpOnly`, `sameSite: lax`, `secure` only in production, path `/`.
+  `lax` is required because the web client (:3000) and API (:4000) are separate
+  origins; `strict` would drop the session cookie on every credentialed API call.
+  CSRF protection comes from `OriginGuard` (mutating requests must carry the
+  configured `FRONTEND_ORIGIN`) plus the `lax` default for cross-site POSTs.
 
 ## Authorization and multi-tenancy
 - Global guards in order: `OriginGuard`, `ThrottlerGuard`, `AuthGuard`.
@@ -77,6 +81,6 @@ Key behaviors:
 - CORS is restricted to configured frontend origin with credentials.
 - Helmet security headers.
 - Rate limiting through throttler.
-- HTTP-only strict same-site session cookie.
+- HTTP-only `lax` same-site session cookie plus strict `Origin` checking on mutations.
 - No request bodies, passwords, session values, or financial data in logs (documented).
 - Tenant-scoped handlers must use `OrganizationScopeGuard` and scope queries by organization.

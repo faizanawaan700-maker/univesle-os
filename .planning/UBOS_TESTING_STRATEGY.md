@@ -2,7 +2,7 @@
 
 ## Current evidence
 
-API unit suite ran in this audit: **10 suites, 41 tests passed**. The database integration file contains auth/tenant and a core catalog-stock-sale-purchase-payment-report journey, including a concurrent payment scenario. It was not run because it connects to PostgreSQL and writes test data. No web test/E2E configuration was found. Build/typecheck was not run.
+Phase 1 final verification (2026-11-07): **API unit: 11 suites / 54 tests passed; PostgreSQL integration: 1 suite / 5 tests passed against local `ubos_development`; API build, web production build, and database package build passed.** Integration coverage includes idempotency replay/mismatch/concurrency, tenant composite foreign-key rejection, exact-one Payment target, transaction rollback after an earlier stock decrement, retry after rollback, and nullable-reference `SET NULL` behavior. No web component or browser E2E harness is configured; this remains a later UI verification gap where a phase changes interactive user journeys.
 
 ## Test layers
 

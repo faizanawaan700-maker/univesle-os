@@ -43,9 +43,15 @@ foreach ($p in @($db, $api, $web)) {
 Run "1-install_database" $db  $npm @("ci", "--no-audit", "--no-fund")
 Run "2-prisma_generate"  $db  $npm @("run", "generate")
 Run "3-build_database"   $db  $npm @("run", "build")
+# The database build must be complete before the API installs: @ubos/database is
+# a file: dependency copied into apps/api/node_modules at install time.
 Run "4-install_api"      $api $npm @("ci", "--no-audit", "--no-fund")
 Run "5-build_api"        $api $npm @("run", "build")
 Run "6-install_web"      $web $npm @("ci", "--no-audit", "--no-fund")
+# NEXT_PUBLIC_API_URL is inlined into the Next.js bundle at build time, so the
+# web build needs a well-formed URL even when it will be rebuilt at deploy.
+if (-not $env:NEXT_PUBLIC_API_URL) { $env:NEXT_PUBLIC_API_URL = "https://api.invalid.example" }
+if (-not $env:NEXT_TELEMETRY_DISABLED) { $env:NEXT_TELEMETRY_DISABLED = "1" }
 Run "7-build_web"        $web $npm @("run", "build")
 
 Write-Output "RELEASE_BUILD_OK $Root"

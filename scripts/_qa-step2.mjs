@@ -34,7 +34,13 @@ export default async function run(page) {
   await page.waitForTimeout(3000);
   const inputsAfterTab = await page
     .locator("input")
-    .evaluateAll((els) => els.map((e) => ({ name: e.name, type: e.type, visible: !!e.offsetParent })));
+    .evaluateAll((els) =>
+      els.map((e) => ({
+        name: e.name,
+        type: e.type,
+        visible: !!e.offsetParent,
+      })),
+    );
 
   await page.fill('input[name="name"]', name);
   await page.fill('input[name="unitPrice"]', "42.50");
@@ -45,7 +51,9 @@ export default async function run(page) {
   return {
     inputsAfterTab,
     net,
-    alerts: await page.locator('[role="alert"], [role="status"]').allInnerTexts(),
+    alerts: await page
+      .locator('[role="alert"], [role="status"]')
+      .allInnerTexts(),
     rows: await page.locator("tbody tr").count(),
     bodyHasName: (await page.locator("body").innerText()).includes(name),
   };

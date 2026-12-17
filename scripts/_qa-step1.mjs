@@ -9,7 +9,12 @@ export default async function run(page) {
       } catch {
         body = "<no body>";
       }
-      net.push({ status: r.status(), method: r.request().method(), url: r.url(), body });
+      net.push({
+        status: r.status(),
+        method: r.request().method(),
+        url: r.url(),
+        body,
+      });
     }
   });
 
@@ -25,7 +30,9 @@ export default async function run(page) {
   return {
     net,
     url: page.url(),
-    hasBusiness: (await page.locator("body").innerText()).includes("BUSINESS OPERATIONS"),
+    hasBusiness: (await page.locator("body").innerText()).includes(
+      "BUSINESS OPERATIONS",
+    ),
     tabs: await page.locator('[role="tab"]').allInnerTexts(),
     alerts: await page.locator('[role="alert"]').allInnerTexts(),
   };

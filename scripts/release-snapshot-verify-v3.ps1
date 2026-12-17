@@ -88,65 +88,55 @@ foreach ($p in @("packages\database", "apps\api", "apps\web")) {
 if (-not $lockOk) { Fail "lockfile_check" 1 }
 Record "lockfile_check" 0 0
 
-# ------------------------------------------------------------- 1. database
-Push-Location (Join-Path $Dst "packages\database")
-try {
+# Windows PowerShell 5.1 turns a native command's stderr into a terminating
+# NativeCommandError when $ErrorActionPreference is Stop (npm prints warnings
+# such as the allowScripts notice to stderr). Run each build step through a
+# Process with captured streams and use ONLY the exit code to decide failure.
+function Invoke-Step([string]$Label, [string]$Dir, [string]$Exe, [string[]]$Arguments) {
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== install_database ==="
-  & $npm ci --no-audit --no-fund 2>&1 | Select-Object -Last 8 | ForEach-Object { Write-Output $_ }
-  Record "install_database" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "install_database" $LASTEXITCODE }
-
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== generate_prisma ==="
-  & $npm run generate 2>&1 | Select-Object -Last 10 | ForEach-Object { Write-Output $_ }
-  Record "generate_prisma" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "generate_prisma" $LASTEXITCODE }
-
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== build_database ==="
-  & $npm run build 2>&1 | Select-Object -Last 10 | ForEach-Object { Write-Output $_ }
-  Record "build_database" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "build_database" $LASTEXITCODE }
+  Write-Output "=== $Label ==="
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $Exe
+  $psi.Arguments = (($Arguments | ForEach-Object {
+      if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }) -join ' ')
+  $psi.WorkingDirectory = $Dir
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.RedirectStandardInput = $true
+  $psi.CreateNoWindow = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $p.StandardInput.Close()
+  $errTask = $p.StandardError.ReadToEndAsync()
+  $outText = $p.StandardOutput.ReadToEnd()
+  $errText = $errTask.Result
+  $p.WaitForExit()
+  $tail = @(($outText + "`n" + $errText) -split "`r?`n" | Where-Object { $_ -ne '' })
+  $take = if ($Label -like '*build_web*') { 25 } elseif ($Label -like '*build*') { 18 } else { 8 }
+  $tail | Select-Object -Last $take | ForEach-Object { Write-Output $_ }
+  Record $Label $p.ExitCode $sw.Elapsed.TotalSeconds
+  if ($p.ExitCode -ne 0) { Fail $Label $p.ExitCode }
 }
-finally { Pop-Location }
+
+# ------------------------------------------------------------- 1. database
+$dbDir = Join-Path $Dst "packages\database"
+Invoke-Step "install_database" $dbDir $npm @("ci", "--no-audit", "--no-fund")
+Invoke-Step "generate_prisma"  $dbDir $npm @("run", "generate")
+Invoke-Step "build_database"   $dbDir $npm @("run", "build")
 
 # ------------------------------------------------------------------ 2. api
-Push-Location (Join-Path $Dst "apps\api")
-try {
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== install_api ==="
-  & $npm ci --no-audit --no-fund 2>&1 | Select-Object -Last 8 | ForEach-Object { Write-Output $_ }
-  Record "install_api" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "install_api" $LASTEXITCODE }
-
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== build_api ==="
-  & $npm run build 2>&1 | Select-Object -Last 15 | ForEach-Object { Write-Output $_ }
-  Record "build_api" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "build_api" $LASTEXITCODE }
-}
-finally { Pop-Location }
+$apiDir = Join-Path $Dst "apps\api"
+Invoke-Step "install_api"  $apiDir $npm @("ci", "--no-audit", "--no-fund")
+Invoke-Step "build_api"    $apiDir $npm @("run", "build")
 
 # ------------------------------------------------------------------ 3. web
-Push-Location (Join-Path $Dst "apps\web")
-try {
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== install_web ==="
-  & $npm ci --no-audit --no-fund 2>&1 | Select-Object -Last 8 | ForEach-Object { Write-Output $_ }
-  Record "install_web" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "install_web" $LASTEXITCODE }
-
-  # next build needs a well-formed public API URL (build-time only).
-  $env:NEXT_PUBLIC_API_URL = "https://api.invalid.example"
-  $env:NEXT_TELEMETRY_DISABLED = "1"
-  $sw = [System.Diagnostics.Stopwatch]::StartNew()
-  Write-Output "=== build_web ==="
-  & $npm run build 2>&1 | Select-Object -Last 25 | ForEach-Object { Write-Output $_ }
-  Record "build_web" $LASTEXITCODE $sw.Elapsed.TotalSeconds
-  if ($LASTEXITCODE -ne 0) { Fail "build_web" $LASTEXITCODE }
-}
-finally { Pop-Location }
+$webDir = Join-Path $Dst "apps\web"
+Invoke-Step "install_web"  $webDir $npm @("ci", "--no-audit", "--no-fund")
+# next build needs a well-formed public API URL (build-time only).
+$env:NEXT_PUBLIC_API_URL = "https://api.invalid.example"
+$env:NEXT_TELEMETRY_DISABLED = "1"
+Invoke-Step "build_web"    $webDir $npm @("run", "build")
 
 # ------------------------------------------------------- artifact evidence
 Write-Output ""

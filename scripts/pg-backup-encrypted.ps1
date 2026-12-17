@@ -137,7 +137,12 @@ if (Test-Path -LiteralPath $archivePath) { throw "Refusing to overwrite an exist
 $passFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ubos-gpg-pass-{0}" -f [Guid]::NewGuid().ToString("N"))
 $acl = Get-Acl -LiteralPath ([System.IO.Path]::GetTempPath())
 try {
-  Set-Content -LiteralPath $passFile -Value $passphrase -Encoding UTF8 -NoNewline
+  # Write BOM-less ASCII: Windows PowerShell 5.1 `Set-Content -Encoding UTF8`
+  # prepends a UTF-8 BOM, which gpg would then treat as part of the
+  # passphrase (the restore side reads the key file without a BOM and would
+  # fail with "Bad session key"). The passphrase must be byte-identical on
+  # both sides of the round trip.
+  [System.IO.File]::WriteAllText($passFile, $passphrase, (New-Object System.Text.ASCIIEncoding))
   $fileAcl = New-Object System.Security.AccessControl.FileSecurity
   $fileAcl.SetAccessRuleProtection($true, $false)
   $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().User

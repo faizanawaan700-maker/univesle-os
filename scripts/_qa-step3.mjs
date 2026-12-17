@@ -20,7 +20,9 @@ export default async function run(page) {
   await page.getByRole("tab", { name: "Products" }).first().click();
   await page.waitForTimeout(2500);
 
-  const form = page.locator("form").filter({ has: page.locator('input[name="unitPrice"]') });
+  const form = page
+    .locator("form")
+    .filter({ has: page.locator('input[name="unitPrice"]') });
   const productName = form.locator('input[name="name"]').first();
   await productName.fill(name);
   await form.locator('input[name="unitPrice"]').fill("42.50");
@@ -38,13 +40,18 @@ export default async function run(page) {
   await form.getByRole("button", { name: /Create product/i }).click();
   await page.waitForTimeout(5000);
   const after = await form.evaluate((f) => ({
-    values: [...f.querySelectorAll("input")].map((i) => ({ name: i.name, value: i.value })),
+    values: [...f.querySelectorAll("input")].map((i) => ({
+      name: i.name,
+      value: i.value,
+    })),
   }));
   return {
     name,
     before,
     after,
     net,
-    alerts: await page.locator('[role="alert"], [role="status"], .alert').allInnerTexts(),
+    alerts: await page
+      .locator('[role="alert"], [role="status"], .alert')
+      .allInnerTexts(),
   };
 }

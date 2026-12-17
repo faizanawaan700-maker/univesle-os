@@ -28,19 +28,31 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Install database package
-        run: npm install --prefix packages/database
-      - name: Install API
-        run: npm install --prefix apps/api --install-links
-      - name: Install web
-        run: npm install --prefix apps/web
-      - name: Prisma validate
-        run: npx prisma validate --schema prisma/schema.prisma
-        working-directory: packages/database
-      - name: Build (database, API, web)
-        run: npm run build
+      # Dependency-ordered clean build. Each package is an independent npm
+      # project with its own lockfile (no npm workspaces), and @ubos/database is
+      # a file: dependency copied into apps/api/node_modules at install time.
+      # Therefore: install db -> generate Prisma -> build db -> install api ->
+      # build api -> install web -> build web. Order matches
+      # scripts/release-build.ps1.
+      - name: Install database dependencies
+        run: npm ci --no-audit --no-fund --prefix packages/database
+      - name: Generate Prisma client
+        run: npm run generate --prefix packages/database
+      - name: Build database package
+        run: npm run build --prefix packages/database
+      - name: Install API dependencies
+        run: npm ci --no-audit --no-fund --prefix apps/api
+      - name: Build API
+        run: npm run build --prefix apps/api
+      - name: Install web dependencies
+        run: npm ci --no-audit --no-fund --prefix apps/web
+      - name: Build web
+        run: npm run build --prefix apps/web
+        env:
+          NEXT_PUBLIC_API_URL: https://api.invalid.example
+          NEXT_TELEMETRY_DISABLED: "1"
       - name: Unit tests
-        run: npm test
+        run: npm test --prefix apps/api
 
   integration:
     name: PostgreSQL integration + security tests
@@ -71,11 +83,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
-      - name: Install dependencies
-        run: |
-          npm install
-          npm install --prefix packages/database
-          npm install --prefix apps/api --install-links
+      - name: Install database dependencies
+        run: npm ci --no-audit --no-fund --prefix packages/database
+      - name: Generate Prisma client
+        run: npm run generate --prefix packages/database
+      - name: Build database package
+        run: npm run build --prefix packages/database
+      - name: Install API dependencies
+        run: npm ci --no-audit --no-fund --prefix apps/api
+      - name: Build API
+        run: npm run build --prefix apps/api
       - name: Apply migrations to the ephemeral database
         run: npx prisma migrate deploy --schema prisma/schema.prisma
         working-directory: packages/database
@@ -83,8 +100,6 @@ jobs:
         run: npm run test:integration --prefix apps/api
       - name: Build and start API for HTTP security tests
         run: |
-          npm run build --prefix packages/database
-          npm run build --prefix apps/api
           npm run start --prefix apps/api > /tmp/ubos-api.log 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid" 2>/dev/null || true' EXIT
@@ -201,17 +216,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Install dependencies
-        run: |
-          npm install
-          npm install --prefix packages/database
-          npm install --prefix apps/api --install-links
-          npm install --prefix apps/web
+      - name: Install database dependencies
+        run: npm ci --no-audit --no-fund --prefix packages/database
+      - name: Generate Prisma client
+        run: npm run generate --prefix packages/database
+      - name: Build database package
+        run: npm run build --prefix packages/database
+      - name: Install API dependencies
+        run: npm ci --no-audit --no-fund --prefix apps/api
+      - name: Build API
+        run: npm run build --prefix apps/api
+      - name: Install web dependencies
+        run: npm ci --no-audit --no-fund --prefix apps/web
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
         working-directory: apps/web
-      - name: Build API and web
-        run: npm run build
+      - name: Build web
+        run: npm run build --prefix apps/web
       - name: Apply migrations to the ephemeral browser database
         run: npx prisma migrate deploy --schema prisma/schema.prisma
         working-directory: packages/database

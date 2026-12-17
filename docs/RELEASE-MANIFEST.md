@@ -1,116 +1,113 @@
-# UBOS — Release File Manifest
+# UBOS — Release File Manifest (reconciled against HEAD)
 
-Exact, dependency-complete file set required to reproduce the verified
-application state from a clean checkout. Nothing else is required; nothing here
-may be omitted.
+Machine-derived from `git diff HEAD` + `git ls-files -o --exclude-standard` on
+2026-12-17. Nothing has been staged, committed or pushed.
 
-Generated: 2026-12-12 · base commit `bb61bde`
+- HEAD: `88829d7` (release branch)
+- Tracked files modified in the working tree: **20**
+- Untracked files outside `.agents/skills`: **46**
+- Untracked files under `.agents/skills/`: **176** (agent skill docs — NOT part
+  of the release commit; leave untracked)
+- `git status --porcelain=v1 -uall` lines: **242**
 
----
+Reconciliation of the previously reported numbers:
 
-## 1. Must be committed (currently NOT in HEAD)
-
-Without these, a clean clone produces a database the application cannot use.
-
-### 1.1 Database migrations (3, untracked)
-
-| Path                                                                                                | Why                                                              |
-| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `packages/database/prisma/migrations/20261118000000_phase8_webhook_secret_encryption/migration.sql` | Widens `WebhookEndpoint.secret` to `Text` for ciphertext storage |
-| `packages/database/prisma/migrations/20261206000000_inventory_moving_average/migration.sql`         | Adds `Inventory.averageCost` (OPS-08 §7)                         |
-| `packages/database/prisma/migrations/20261207000000_inventory_average_cost_precision/migration.sql` | Sets `averageCost` precision to `Decimal(18,6)`                  |
-
-### 1.2 Schema and Prisma configuration (modified)
-
-| Path                                     | Change in working tree                                                                               |
-| ---------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `packages/database/prisma/schema.prisma` | `Inventory.averageCost Decimal @default(0) @db.Decimal(18,6)`; `WebhookEndpoint.secret` → `@db.Text` |
-| `packages/database/prisma.config.ts`     | Optional `shadowDatabaseUrl` for drift verification                                                  |
-
-### 1.3 Generated Prisma client (tracked, must be regenerated after schema commit)
-
-| Path                                                           | Note                                                                                         |
-| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `packages/database/src/generated/client/**` (40 tracked files) | Regenerate with `npx prisma generate`; commit the result so a clone needs no generation step |
+| Reported | Actual | Explanation |
+| --- | --- | --- |
+| 35 vs 41 deletions | **0 deletions** in the working tree | No tracked file is deleted (`git ls-files -d` is empty). The 35/41 figures were diff-line counts, not file deletions. |
+| 204 status lines vs 257 untracked | **242 status lines** = 20 modified + 222 untracked (46 non-skill + 176 `.agents/skills`) | `git status -uall` expands untracked directories into individual files while plain `git status --porcelain` collapses whole untracked directories (204 lines). Both describe the same tree. |
+| 5 staged changes | **0 staged** in index now | The five files (`scripts/_qa-step{1,2,3}.mjs`, `scripts/pg-backup-encrypted.ps1`, `scripts/pg-restore-encrypted.ps1`) were previously staged; the index was reset by the PowerShell session restart. Their working-tree content is intact and they appear below as modified. |
 
 ---
 
-## 2. Must be committed (application code, currently modified)
+## 1. Tracked files modified (20) — must be committed
 
-| Path                                                  | Change                                                                                                     |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| `apps/api/src/operations/operations.service.ts`       | Zero-cost semantics in `averageUnitCost`; tenant-scoped product write; purchase receipt average-cost basis |
-| `apps/api/src/operations/analytics.service.ts`        | Valuation uses shared `resolveInventoryUnitCost`                                                           |
-| `apps/api/src/operations/inventory-cost.ts`           | **New** shared cost-resolution rule                                                                        |
-| `apps/api/src/ai/ai.service.ts`                       | Append-only approval; event-derived status; `inventory_value` on moving average                            |
-| `apps/api/src/operations/operations.service.spec.ts`  | Tenant-predicate assertion                                                                                 |
-| `apps/api/src/phase1.integration.spec.ts`             | Cross-tenant update denial                                                                                 |
-| `apps/api/src/phase4.integration.spec.ts`             | Zero-cost, COGS, analytics, rollback, multi-product tests                                                  |
-| `apps/api/src/ai-audit-integrity.integration.spec.ts` | **New** append-only audit proof                                                                            |
-| `apps/api/src/unpriced-receipt.integration.spec.ts`   | **New (untracked)** — 100 unknown + 10 @ 500 must not blend to 45.45; guarded receipt                        |
-| `apps/api/src/void-pending.integration.spec.ts`       | **New (untracked)** — void keeps valuation honest; concurrent stock-out race                               |
-| `apps/api/src/phase9.integration.spec.ts`             | Priced-stock fixture for the outbox journey                                                                |
+| Path | Change in this release |
+| --- | --- |
+| `.github/workflows/ci.yml` | Dependency-ordered clean build (db install → prisma generate → db build → api install/build → web install/build); no `npm install`; `npm ci` + `--prefix` |
+| `.planning/REQUIREMENTS.md` | OPS-08 Hybrid Option C requirement state |
+| `.planning/ROADMAP.md` | Release gate tracking |
+| `.planning/STATE.md` | Release state |
+| `.planning/UBOS_API_CONTRACT_PLAN.md` | Contract notes |
+| `.planning/UBOS_DATABASE_EVOLUTION_PLAN.md` | Schema evolution notes |
+| `.planning/UBOS_TESTING_STRATEGY.md` | Test strategy |
+| `.planning/codebase/ARCHITECTURE.md` | Architecture notes |
+| `.planning/state.json` | Machine state |
+| `scripts/pg-backup-encrypted.ps1` | **Fix**: BOM-less passphrase temp file (round-trip defect on Windows PowerShell 5.1) |
+| `scripts/pg-restore-encrypted.ps1` | **Fix**: normalise any key file to a BOM-less temp passphrase; fail-closed on missing/empty key |
+| `scripts/release-build.ps1` | Documented dependency order; build-time `NEXT_PUBLIC_API_URL` default; telemetry off |
+| `scripts/release-snapshot-verify-v3.ps1` | **Fix**: native-command stderr no longer aborts (`Process` capture; exit-code only), fulfilling Windows PowerShell 5.1 |
+| `scripts/_qa-step1.mjs`, `_qa-step2.mjs`, `_qa-step3.mjs`, `_qa-create-net.mjs`, `_qa-products-ui.mjs` | QA helper scripts (were the 5 formerly staged) |
+| `apps/web/test-results/.last-run.json`, `test-results/.last-run.json` | Playwright last-run artifacts (generated) |
 
-## 3. Must be committed (web)
+## 2. Untracked files that ARE part of the release (13)
 
-| Path                                                          | Change                               |
-| ------------------------------------------------------------- | ------------------------------------ |
-| `apps/web/next.config.ts`                                     | Env-controlled `distDir`             |
-| `apps/web/src/app/advanced-business-modules.tsx`              | AI assistant panel                   |
-| `apps/web/src/app/business-operations.tsx`                    | Assistant tab                        |
-| `apps/web/src/app/globals.css`                                | Assistant styles; `flex-end` fix     |
-| `apps/web/src/components/SpatialAppShell.tsx`                 | Dangling `aria-labelledby` removed   |
-| `apps/web/src/components/WorkspaceHeader.tsx`                 | Dead nav button removed              |
-| `apps/web/e2e/*.spec.ts`                                      | auth, accessibility, assistant specs |
-| `apps/web/e2e/business-modules.spec.ts`                       | **Untracked — required.** Module journeys incl. `priceStock` helper |
-| `apps/web/e2e/phase2-workflows.spec.ts`, `phase3-server-side.spec.ts`, `regression.spec.ts` | `priceStock` helper; stale `valuationBasis` label corrected |
-| `apps/web/e2e/run-isolated-e2e.ps1`, `start-isolated-e2e.ps1` | Isolated runner                      |
-| `apps/web/package.json`                                       | `test:e2e:isolated`                  |
+| Path | Why |
+| --- | --- |
+| `.planning/ENGINEERING-BASELINE.md` | Engineering baseline record |
+| `.planning/ENGINEERING-DEFECTS.md` | Known-defect register |
+| `.planning/OPS-08-policy-decision.md` | OPS-08 Hybrid Option C owner decision |
+| `.planning/phases/01-critical-data-correctness/01-01-SUMMARY.md` | Phase summary |
+| `.planning/phases/01-critical-data-correctness/01-VERIFICATION.md` | Phase verification |
+| `.planning/phases/02-complete-core-business-workflows/02-01-PLAN.md` | Phase plan |
+| `.planning/phases/02-complete-core-business-workflows/02-01-SUMMARY.md` | Phase summary |
+| `.planning/phases/02-complete-core-business-workflows/02-VERIFICATION.md` | Phase verification |
+| `scripts/verify-customer-onboarding.mjs` | **New**: isolated customer-onboarding / purchase-first verification (this release) |
+| `docs/PRODUCTION-DEPLOYMENT-PROCEDURE.md` | **New**: production configuration + deployment procedure (this release) |
+| `.vscode/settings.json` | Editor settings (optional; owner decision) |
+| `.workik/preview.json` | Tool metadata (optional; owner decision) |
+| `apps/api/src/_probe.validation.integration.spec.ts`, `_probe2.validation.integration.spec.ts` | Probe specs (review before commit — decide keep or exclude) |
 
-## 4. Must be committed (ops, docs, CI)
+## 3. Untracked scratch / debug files — NOT part of the release (preserve, do not commit)
 
-| Path                                                                                                                                                                                                                 | Change                                          |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `.env.example`                                                                                                                                                                                                       | `NEXT_PUBLIC_API_URL` + production requirements |
-| `tsconfig.base.json`                                                                                                                                                                                                 | **Required** — `packages/database/tsconfig.json` extends it; without it the DB package cannot build |
-| `.gitignore`                                                                                                                                                                                                         | `*.log`, `.next-e2e/`, test-results, backups    |
-| `scripts/pg-restore-verify-phase9.ps1`                                                                                                                                                                               | Restore verification hardening                  |
-| `scripts/release-clean-check.ps1`                                                                                                                                                                                    | **New** clean-copy reproducibility check        |
-| `.github/workflows/ci.yml`, `.github/scripts/verify-security-suite.cjs`                                                                                                                                              | CI (already staged)                             |
-| `docs/BRANCH-ARCHITECTURE.md`, `docs/BACKUP-RESTORE-POLICY.md`, `docs/COMPANY-HANDOVER-GUIDE.md`, `docs/HANDOVER-READINESS.md`, `docs/FINAL-RELEASE-REPORT.md`, `docs/RELEASE-MANIFEST.md`, `docs/CLIENT-HANDOFF.md` | Handover documentation                          |
+`'      if (input.categoryId !== undefined) {`, `=`, `.planning/STATE.md.bak`,
+`.planning/STATE.md.new`, `build-web.bat`, `check-api.js`, `check-port.js`,
+`check-port3000.js`, `fix_accessibility.py`, `run-auth-tests.bat`,
+`run-playwright-auth.js`, `run-playwright-tests.js`, `set_vars.bat`,
+`start-api.bat`, `start-api4001.bat`, `start-web.bat`, `test-api.js`,
+`test-health.js`, `test-health2.js`, `test-request.js`, `test-request4000.js`,
+`test-server.js`, `verify-api.js`, `verify-api2.js`, `verify-db.js`,
+`verify-db.py`, `verify-web.js`, `test-results/apps-web-e2e-*/error-context.md`.
 
----
+These are pre-existing local debug artifacts (several empty/junk). They are
+**preserved**; the owner should approve deletion separately. They are not
+staged.
 
-## 5. Explicitly NOT part of the release
+## 4. Explicitly NOT committed
 
-| Category      | Examples                                                               | Reason                                       |
-| ------------- | ---------------------------------------------------------------------- | -------------------------------------------- |
-| Build output  | `apps/web/.next`, `.next-e2e`, `**/dist`                               | Generated                                    |
-| Dependencies  | `**/node_modules`                                                      | Installed                                    |
-| Logs          | `*.log`, `e2e-run*.log`                                                | May contain connection strings               |
-| Backups       | `backups/*.backup`                                                     | Data, not code; git-ignored                  |
-| Scratch/debug | `verify-db.js`, `test-api.js`, `probe-*.js`, `*.bat`, `diag-server.js` | Local debugging; owner must approve deletion |
-| Secrets       | `.env`, `apps/*/.env`                                                  | Never committed                              |
+Build output (`**/dist`, `.next*`), `**/node_modules`, `*.log`, `backups/*`,
+`.env` files (secrets), `.agents/skills/**` (176 agent-skill docs).
 
----
+## 5. Commit order (dependency-correct)
 
-## 6. Commit order (dependency-correct)
+1. `packages/database/*` (schema, migrations, prisma.config.ts, generated client)
+2. `packages/database` build order is enforced by `scripts/release-build.ps1` + CI
+3. `apps/api/*` (incl. `src/operations/inventory-cost.ts` before importers)
+4. `apps/web/*`
+5. `scripts/*`, `.github/workflows/ci.yml`, `docs/*`, `.planning/*`
 
-1. `packages/database/prisma/schema.prisma` + `prisma.config.ts`
-2. The three migration directories
-3. `npx prisma generate`, then commit `packages/database/src/generated/client/**`
-4. `apps/api/src/operations/inventory-cost.ts` (new) — before its two importers
-5. `operations.service.ts`, `analytics.service.ts`, `ai.service.ts`
-6. Test files
-7. Web files, scripts, docs, `.github`, `.env.example`, `.gitignore`
+## 6. Exact staged-changeset proposal
 
-## 7. Verification after commit
+See the owner approval request in the handover message. Proposed:
 
-```powershell
-npx prisma migrate diff --from-migrations packages/database/prisma/migrations `
-  --to-schema packages/database/prisma/schema.prisma --exit-code   # expect 0
-npm run build --prefix packages/database
-npm run build --prefix apps/api
-npm test --prefix apps/api
-npm run test:integration --prefix apps/api
+```
+git add -- .github/workflows/ci.yml \
+  .planning/REQUIREMENTS.md .planning/ROADMAP.md .planning/STATE.md \
+  .planning/UBOS_API_CONTRACT_PLAN.md .planning/UBOS_DATABASE_EVOLUTION_PLAN.md \
+  .planning/UBOS_TESTING_STRATEGY.md .planning/codebase/ARCHITECTURE.md \
+  .planning/state.json \
+  scripts/release-build.ps1 scripts/release-snapshot-verify-v3.ps1 \
+  scripts/pg-backup-encrypted.ps1 scripts/pg-restore-encrypted.ps1 \
+  scripts/_qa-create-net.mjs scripts/_qa-products-ui.mjs \
+  scripts/_qa-step1.mjs scripts/_qa-step2.mjs scripts/_qa-step3.mjs \
+  scripts/verify-customer-onboarding.mjs \
+  .planning/ENGINEERING-BASELINE.md .planning/ENGINEERING-DEFECTS.md \
+  .planning/OPS-08-policy-decision.md \
+  .planning/phases/01-critical-data-correctness/01-01-SUMMARY.md \
+  .planning/phases/01-critical-data-correctness/01-VERIFICATION.md \
+  .planning/phases/02-complete-core-business-workflows/02-01-PLAN.md \
+  .planning/phases/02-complete-core-business-workflows/02-01-SUMMARY.md \
+  .planning/phases/02-complete-core-business-workflows/02-VERIFICATION.md \
+  docs/RELEASE-MANIFEST.md docs/PRODUCTION-DEPLOYMENT-PROCEDURE.md \
+  docs/FINAL-RELEASE-CLOSURE.md
 ```

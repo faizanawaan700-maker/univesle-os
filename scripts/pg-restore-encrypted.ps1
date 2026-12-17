@@ -95,12 +95,23 @@ $passphraseDirect = $env:UBOS_BACKUP_PASSPHRASE
 if ([string]::IsNullOrWhiteSpace($passphraseFile) -and [string]::IsNullOrWhiteSpace($passphraseDirect)) {
   throw "FAIL-CLOSED: no backup key configured (UBOS_BACKUP_PASSPHRASE_FILE or UBOS_BACKUP_PASSPHRASE)."
 }
-if ([string]::IsNullOrWhiteSpace($passphraseFile)) {
-  # Write the environment passphrase to a temp file so it is never placed on a command line.
-  $passphraseFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ubos-gpg-pass-{0}" -f [Guid]::NewGuid().ToString("N"))
-  Set-Content -LiteralPath $passphraseFile -Value $passphraseDirect.TrimEnd("`r", "`n") -Encoding UTF8 -NoNewline
-  $temporaryPassFile = $true
+# Normalise the passphrase into a BOM-less ASCII temp file so the bytes passed
+# to gpg are identical to what the backup side used (Windows PowerShell 5.1
+# `Set-Content -Encoding UTF8` adds a BOM, which gpg would treat as part of
+# the passphrase). The original key file is never modified.
+$normalisedPassFile = Join-Path ([System.IO.Path]::GetTempPath()) ("ubos-gpg-pass-{0}" -f [Guid]::NewGuid().ToString("N"))
+if (-not [string]::IsNullOrWhiteSpace($passphraseFile)) {
+  if (-not (Test-Path -LiteralPath $passphraseFile -PathType Leaf)) {
+    throw "UBOS_BACKUP_PASSPHRASE_FILE does not exist: $passphraseFile"
+  }
+  $passphraseDirect = (Get-Content -LiteralPath $passphraseFile -Raw -Encoding UTF8).TrimEnd("`r", "`n")
 }
+if ([string]::IsNullOrWhiteSpace($passphraseDirect)) {
+  throw "FAIL-CLOSED: the configured backup passphrase is empty."
+}
+[System.IO.File]::WriteAllText($normalisedPassFile, $passphraseDirect, (New-Object System.Text.ASCIIEncoding))
+$passphraseFile = $normalisedPassFile
+$temporaryPassFile = $true
 
 $scratchDir = Join-Path ([System.IO.Path]::GetTempPath()) ("ubos-restore-{0}" -f [Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Path $scratchDir | Out-Null
