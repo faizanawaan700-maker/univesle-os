@@ -1,7 +1,8 @@
 # UBOS — Final Release Closure (RC handover)
 
-Date: 2026-12-17 · Base commit: `88829d7` · Release candidate committed and
-pushed to `ci/github-actions` as `d5b9fe8` (owner-approved); hosted CI passed.
+Date: 2026-12-17 · Release candidate committed and pushed as `d5b9fe8`, then
+fast-forwarded `master` to the release branch (`9fcaeb2`). Hosted CI passed on
+both `ci/github-actions` (run 50149181957) and `master` (run 50152487124).
 No production deployment performed. Feature freeze maintained.
 
 ## 1. Clean snapshot build (fresh, isolated)
